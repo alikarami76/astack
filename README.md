@@ -50,7 +50,7 @@ Nothing about any company ships here. Each agent starts empty and you teach it y
 - **clu:** connect the data-source skills or tools you use; `clu/skills/clu-core/references/source-routing.md` explains how.
 - **quorra:** list your repos and issue tracker in `quorra/config/`.
 - **Rinzler:** put your product rules in `rinzler/scripts/product_rules.py` and point `rinzler/scripts/local/app.sh` at your app.
-- **tron:** name your roadmap sheets in `tron/config/roadmap.json` and your notes in `tron/kb/local_sources.json`, and fill in `tron/skills/tron-core/references/deployment.md`.
+- **tron:** name your roadmap sheets in `tron/config/roadmap.json` your notes in `tron/kb/local_sources.json` and your Obsidian kanban board in `tron/config/board.json`, and fill in `tron/skills/tron-core/references/deployment.md`.
 
 ## What is deliberately left out
 

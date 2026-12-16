@@ -39,7 +39,8 @@ ASK_BASH = [
 # Mail and tickets are written by others, so the unattended run gets a closed list of commands, not "any python".
 UNATTENDED_BASH = re.compile(
     r"^(?:cd\s+(?:\"[^\"$`]*\"|'[^']*'|[\w./~-]+)\s*&&\s*)?python3\s+[\"']?(?:\$HOME|~|/)[^\"';|&$`<>]*/(?:"
-    r"tron/scripts/(?:collect\.py|roadmap\.py|intake\.py[\"']?\s+(?:add|list|show)\b)|"
+    r"tron/scripts/(?:collect\.py|roadmap\.py|intake\.py[\"']?\s+(?:add|list|show)\b|"
+    r"board\.py[\"']?\s+(?:show|check)\b)|"
     r"tron/kb/kb\.py[\"']?\s+(?:recall|search|show|list)\b|"
     r"jira/scripts/jira_tool\.py[\"']?\s+(?:--pretty\s+)?(?:search|get)\b)")
 
@@ -59,6 +60,8 @@ def _write(path: str):
     p = Path(os.path.abspath(os.path.expanduser(path)))
     if any(_under(p, o) for o in OWN) or _under(p, HOME / ".claude" / "agents") or _under(p, HOME / ".claude" / "skills"):
         return "deny", "agents, skills and scripts change only through a proposal the user applies (scripts/proposals.py new)"
+    if p.name == "KANBAN.md":
+        return "deny", "cards change only through scripts/board.py, which keeps the user's own edits"
     if _under(p, HOME / "code"):
         return "deny", "code repos are read-only for tron: brief quorra"
     return None
@@ -88,7 +91,7 @@ def decide(payload: dict, unattended: bool | None = None):
     tool, ti = payload.get("tool_name") or "", payload.get("tool_input") or {}
     r = None
     if unattended and tool == "Bash" and not _unattended_ok(ti.get("command") or ""):
-        return "deny", ("unattended sweep: only one plain call per command to collect.py, roadmap.py (any subcommand), intake.py add/list/show, "
+        return "deny", ("unattended sweep: only one plain call per command to collect.py, roadmap.py (any subcommand), intake.py add/list/show, board.py show/check, "
                         "kb.py recall/search or jira_tool.py search/get; no pipes or redirects")
     if unattended and tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         home = Path(os.environ.get("TRON_HOME", HOME / ".tron"))

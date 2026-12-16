@@ -12,6 +12,7 @@ Fill in the paths for your own setup.
 | Jira | your own command, `TRON_JIRA_CMD` | reading is free; show a new issue before you create it |
 | Email and calendar | a mail connector | read only |
 | Tickets | your own command, `TRON_TICKETS_CMD` | reading is free; a reply or status change needs a yes |
+| Personal board | `$TRON/config/board.json` | `scripts/board.py` and the `tron-board` skill; the user's own to-dos, not team tasks |
 | The list, briefs, snapshots | `~/.tron/` | private; never copied into a repo |
 
 **People and owners:** use only names found in the strategy repo, the sheet or Jira.

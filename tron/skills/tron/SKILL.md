@@ -17,4 +17,4 @@ You (the current session) are the caller. tron does the work; you relay.
 
 Another agent that cannot ask the user passes these blocks up to its own caller unchanged.
 
-Quick uses: `/tron sweep`, `/tron list`, `/tron status 1405 Q4`, `/tron prd <project>`, `/tron grill me on <idea>`.
+Quick uses: `/tron sweep`, `/tron list`, `/tron board`, `/tron status 1405 Q4`, `/tron prd <project>`, `/tron grill me on <idea>`.

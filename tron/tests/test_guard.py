@@ -87,3 +87,13 @@ def test_unattended_files_stay_in_tron_home(monkeypatch):
     monkeypatch.delenv("TRON_HOME", raising=False)
     assert d("Write", True, file_path=f"{HOME}/.tron/briefs/a.md") is None
     assert d("Write", True, file_path=f"{HOME}/Documents/strategy/x.md")[0] == "deny"
+
+
+def test_board_is_read_only_unattended_and_never_edited_by_hand():
+    b = f'python3 "{HOME}/agent-stack/tron/scripts/board.py" '
+    for c in ("show", "check --json"):
+        assert d("Bash", True, command=b + c) is None
+    for c in ("list", "sync", 'done "x"', "fill --file x.json", 'add "x"'):
+        assert d("Bash", True, command=b + c)[0] == "deny"
+        assert d("Bash", command=b + c) is None
+    assert d("Edit", file_path=f"{HOME}/x/02-tasks/KANBAN.md")[0] == "deny"

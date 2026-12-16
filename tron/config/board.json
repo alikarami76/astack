@@ -1,0 +1,6 @@
+{
+  "_what": "Your personal kanban board (Obsidian Kanban plugin format) in its own git repo. KANBAN_REPO overrides repo.",
+  "repo": "~/notes",
+  "board": "KANBAN.md",
+  "notes": "kanban-cards"
+}

@@ -15,16 +15,18 @@ description: tron's watch and triage protocol - sweep email, calendar, tickets (
 5. **List.** Run `I list` first and leave out anything already on it, even when the source or wording differs; say in the brief what changed about it instead. Then write `~/.tron/sweeps/<date>/items.json` and run `I add --file <it>`. Per item:
    `source` (exactly one of mail, ticket, jira, roadmap, meeting, manual), `source_id` (mail thread id, ticket id, Jira key, roadmap title), `kind` (requirement, bug, issue, risk, follow-up, decision, question), `title`, `summary`, `evidence` (verbatim quote, original language), `severity` (S1 money or sales stopped, S2 many affected or a deadline, S3 limited, S4 minor), `related`, `proposed_action` (one of: create Jira task, add to roadmap, answer ticket, reply by mail, ask someone, investigate, close, watch), `payload` (the draft, if short).
    Merge what `possible_duplicates` points at. The same request by mail and ticket is one item with both ids in `related`.
-6. **Brief.** `~/.tron/briefs/<date>.md`, one page:
+6. **Board.** `python3 "$TRON/scripts/board.py" check` and `... show`: compare the user's cards with what you found. Suggest, never change (`tron-board`).
+7. **Brief.** `~/.tron/briefs/<date>.md`, one page:
    - sources not read, and why (or "all sources read");
    - **Decide today**: at most 7, most urgent first, each with the proposed action and item id;
    - **New**: requirements, bugs, issues;
    - **Late or stuck**: project or task, since when, who is waiting;
+   - **Board**: at most 5 suggested changes to cards, each with the reason and the source;
    - **Today**: meetings that need preparation, deadlines in 3 days.
    Leave out an empty part. If nothing needs the user, say that in one line.
 
 ## The list with the user
-`I list`. Go through it most urgent first, a few at a time: what it is, the quote, what you would do, what it costs to wait. Record the answer in their words: `I approve|dismiss|snooze|duplicate <id> --words "..."`. Do only what was approved, then `I done <id> --ref <key or link>`.
+`I list`. Go through it most urgent first, a few at a time: what it is, the quote, what you would do, what it costs to wait. Record the answer in their words: `I approve|dismiss|snooze|duplicate <id> --words "..."`. Do only what was approved, then `I done <id> --ref <key or link>`. Work that falls to the user also gets a card on the board (`tron-board`).
 
 ## Tickets
 Use your ticket skill (set `TRON_TICKETS_CMD`, see `scripts/collect.py`). In short:

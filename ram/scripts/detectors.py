@@ -19,7 +19,8 @@ RERUN_SIMILARITY = 0.8
 FANOUT_SAME_FILE = 4             # children of one session reading the same file
 STARTUP_MIN_TOKENS = 30_000
 STARTUP_MIN_SPAWNS = 5
-CACHE_TTL_S = 300
+CACHE_TTL_S = 300                # subagents write the 5-minute cache
+CACHE_TTL_1H_S = 3600            # main sessions write the 1-hour cache (5-minute in usage overage)
 CACHE_BREAK_MIN_WRITE = 20_000
 SKILL_MIN_TOKENS = 8_000
 SKILL_MIN_LOADS = 5
@@ -224,21 +225,26 @@ def startup_overhead(w):
 
 
 def cache_break(w):
-    agg = collections.defaultdict(lambda: [0, 0.0, 0.0, None])
+    """Cache rewritten after an idle gap longer than the cache lived. Its life is read from the thread's last write."""
+    agg = collections.defaultdict(lambda: [0, 0, 0.0, 0.0, None])
     for (sid, aid), th in w.threads.items():
+        ttl = CACHE_TTL_S
         for a, b in zip(th, th[1:]):
-            cw = b['cache_write_5m'] + b['cache_write_1h']
-            if cw < CACHE_BREAK_MIN_WRITE or (_iso(b['ts']) - _iso(a['ts'])).total_seconds() <= CACHE_TTL_S:
+            if a['cache_write_5m'] or a['cache_write_1h']:
+                ttl = CACHE_TTL_1H_S if a['cache_write_1h'] else CACHE_TTL_S
+            w5, w1 = b['cache_write_5m'], b['cache_write_1h']
+            if w5 + w1 < CACHE_BREAK_MIN_WRITE or (_iso(b['ts']) - _iso(a['ts'])).total_seconds() <= ttl:
                 continue
-            p = cost.price_for(b['model'])[0]
             x = agg[b['project']]
-            x[0] += 1
-            x[1] += cw * (p['in'] * 1.25 - p['cr']) / 1e6
-            x[2] += cost.opus_eq(b['model'], 0, cw, 0, 0, 0) - cost.opus_eq(b['model'], 0, 0, 0, cw, 0)
-            x[3] = x[3] or sid
-    return [_finding(w, 'cache_break', proj, {'breaks': n, 'example_session': ex}, usd, oe, usd * 0.5, oe * 0.5,
-                     'extra cost of rewriting cache after an idle gap over 5 minutes; half avoidable by clearing or resuming sooner')
-            for proj, (n, usd, oe, ex) in agg.items()]
+            x[1 if ttl == CACHE_TTL_1H_S else 0] += 1
+            x[2] += cost.dollars(b['model'], 0, w5, w1, 0, 0) - cost.dollars(b['model'], 0, 0, 0, w5 + w1, 0)
+            x[3] += cost.opus_eq(b['model'], 0, w5, w1, 0, 0) - cost.opus_eq(b['model'], 0, 0, 0, w5 + w1, 0)
+            x[4] = x[4] or sid
+    return [_finding(w, 'cache_break', proj, {'breaks': n5 + n1, 'after_5m': n5, 'after_1h': n1, 'example_session': ex},
+                     usd, oe, usd * 0.5, oe * 0.5,
+                     'extra cost of rewriting cache after an idle gap longer than the cache lived (5 minutes for subagents, '
+                     '1 hour for main sessions); half avoidable by clearing or resuming sooner')
+            for proj, (n5, n1, usd, oe, ex) in agg.items()]
 
 
 def skill_cost(w):

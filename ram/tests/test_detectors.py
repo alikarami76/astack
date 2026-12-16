@@ -14,10 +14,10 @@ class Builder:
     def __init__(self):
         self.con = ingest.connect(':memory:'); self.n = 0
 
-    def resp(self, sid, aid, atype, model, sec, fresh=10, cw=0, cr=0, out=100, project='P'):
+    def resp(self, sid, aid, atype, model, sec, fresh=10, cw=0, cr=0, out=100, project='P', cw1h=0):
         self.n += 1; mid = f'm{self.n}'
         self.con.execute('INSERT INTO responses VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                         (mid, sid, aid, atype, None, model, ts(sec), fresh, cw, 0, cr, out, None, project))
+                         (mid, sid, aid, atype, None, model, ts(sec), fresh, cw, cw1h, cr, out, None, project))
         return mid
 
     def tool(self, sid, aid, sec, tool, chars=100, target=None, mid='x'):
@@ -107,6 +107,18 @@ class DetectorTest(unittest.TestCase):
         b.resp('s', None, 'main', 'claude-opus-5-5', 0); b.resp('s', None, 'main', 'claude-opus-5-5', 600, cw=5000)
         b.resp('t', None, 'main', 'claude-opus-5-5', 0, project='Q'); b.resp('t', None, 'main', 'claude-opus-5-5', 60, cw=5000, project='Q')
         self.assertEqual([f['subject'] for f in b.check(D.cache_break)], ['P'])
+
+    def test_cache_break_uses_the_cache_the_thread_really_had(self):
+        # a 1-hour cache survives a 10-minute gap; a 5-minute one does not; after 2 hours both are gone
+        b = Builder(); m = 'claude-opus-5-5'
+        for sid, kw, gap in (('KEPT', 'cw1h', 600), ('LOST', 'cw', 600), ('LATE', 'cw1h', 7200)):
+            b.resp(sid, None, 'main', m, 0, project=sid, **{kw: 5000})
+            b.resp(sid, None, 'main', m, 30, cr=5000, project=sid)       # a turn with no write keeps the thread's cache type
+            b.resp(sid, None, 'main', m, 30 + gap, project=sid, **{kw: 5000})
+        got = {f['subject']: f for f in b.check(D.cache_break)}
+        self.assertEqual(sorted(got), ['LATE', 'LOST'])
+        self.assertEqual((got['LATE']['evidence']['after_1h'], got['LATE']['evidence']['after_5m']), (1, 0))
+        self.assertGreater(got['LATE']['weekly_dollars'], got['LOST']['weekly_dollars'])  # a 1-hour write costs more
 
     def test_skill_cost(self):
         b = Builder()

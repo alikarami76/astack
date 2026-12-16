@@ -39,7 +39,7 @@ Fill `references/contract-template.md`, one line per field. Ask what is open one
 Brief them with `references/handoffs.md`. Run independent ones in one message. When one returns `NEEDS_ALIGNMENT`, answer from what the user told you, otherwise ask the user. Check each answer against the question you asked; a verified number for the wrong population is still wrong. If an agent cannot be spawned from where you are, return the brief to your caller.
 
 ## 4. Build
-PRDs: `tron-prd`. Ideas and solutions: `tron-brainstorm`. Plans, estimates, dependencies, sheets: `tron-roadmap`. Mail, tickets, bugs: `tron-sweep`.
+PRDs: `tron-prd`. Ideas and solutions: `tron-brainstorm`. Plans, estimates, dependencies, sheets: `tron-roadmap`. Mail, tickets, bugs: `tron-sweep`. The user's own tasks: `tron-board`.
 
 ## 5. Challenge
 `tron-challenger` on every PRD, solution and impact estimate. Fix blockers and majors or show the user why not. Log `{"set": {"verification": {"result": "sustained|partial|refuted|not_run", "reason": ""}}}`.
