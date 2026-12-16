@@ -1,12 +1,16 @@
-"""Load Claude Code transcripts (~/.claude/projects/**/*.jsonl) into ram.db, incrementally.
+"""Load Claude Code transcripts into ram.db, incrementally.
 
-Usage: python3 ingest.py [--root ~/.claude/projects] [--db ../ram.db]
+Reads every root that exists: ~/.claude/projects, and any archive folders listed in RAM_ARCHIVE_ROOTS
+(separated by ":"). Re-reading a file is safe: rows upsert by id.
+
+Usage: python3 ingest.py [--root DIR ...] [--db ../ram.db]
 """
 import argparse, glob, json, os, re, sqlite3, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(HERE, '..', 'ram.db')
-DEFAULT_ROOT = os.path.expanduser('~/.claude/projects')
+DEFAULT_ROOTS = [os.path.expanduser(p) for p in
+                 ['~/.claude/projects', *filter(None, os.environ.get('RAM_ARCHIVE_ROOTS', '').split(':'))]]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER, offset INTEGER,
@@ -226,12 +230,14 @@ def _signal(con, sid, agent_id, ts, kind, detail):
     con.execute('INSERT OR IGNORE INTO signals VALUES(?,?,?,?,?)', (sid, agent_id, ts, kind, detail))
 
 
-def ingest(root=DEFAULT_ROOT, db_path=DEFAULT_DB):
+def ingest(roots=None, db_path=DEFAULT_DB):
+    roots = [roots] if isinstance(roots, str) else (roots or DEFAULT_ROOTS)
     con = connect(db_path)
     new = skipped = files = 0
-    for path in sorted(glob.glob(os.path.join(root, '**', '*.jsonl'), recursive=True)):
-        n, s = ingest_file(con, path, root)
-        new += n; skipped += s; files += 1
+    for root in (r for r in roots if os.path.isdir(r)):
+        for path in sorted(glob.glob(os.path.join(root, '**', '*.jsonl'), recursive=True)):
+            n, s = ingest_file(con, path, root)
+            new += n; skipped += s; files += 1
     con.commit()
     total = con.execute('SELECT COUNT(*) FROM responses').fetchone()[0]
     return {'files': files, 'new_response_lines': new, 'skipped_lines': skipped, 'responses_total': total}
@@ -239,7 +245,7 @@ def ingest(root=DEFAULT_ROOT, db_path=DEFAULT_DB):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
-    ap.add_argument('--root', default=DEFAULT_ROOT)
+    ap.add_argument('--root', action='append', help='transcript root (repeatable; default: live + RAM_ARCHIVE_ROOTS)')
     ap.add_argument('--db', default=DEFAULT_DB)
     a = ap.parse_args()
     print(json.dumps(ingest(a.root, a.db)))

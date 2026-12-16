@@ -1,0 +1,9 @@
+{
+  "_what": "Your own documents, read-only, for `kb.py ingest-local`: one entry per section, as an excerpt with the file path as its source.",
+  "sources": [
+    {
+      "glob": "~/strategy/**/*.md",
+      "domain": "strategy"
+    }
+  ]
+}

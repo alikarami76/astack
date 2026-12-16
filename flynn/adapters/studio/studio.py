@@ -162,6 +162,25 @@ def _content_version(page: Path) -> str:
     return _CV[str(page)][1]
 
 
+def load_canvas(run: Path) -> dict | None:
+    """The run's grouped canvas layout (<run>/canvas.json), or None. A malformed file is logged and ignored, so the
+    canvas falls back to the flat layout."""
+    f = run / "canvas.json"
+    if not f.is_file():
+        return None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(c, dict) or not isinstance(c.get("groups"), list):
+            raise ValueError('expected {"groups": [...]}')
+        names = lambda v: [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+        return {"groups": [{"title": str(g.get("title") or ""), "subtitle": str(g.get("subtitle") or ""),
+                            "desktop": names(g.get("desktop")), "mobile": names(g.get("mobile"))}
+                           for g in c["groups"] if isinstance(g, dict)]}
+    except (OSError, ValueError) as e:
+        print(f"studio: ignoring {f}: {e}", file=sys.stderr)
+        return None
+
+
 def run_summary(run: Path) -> dict:
     meta = json.loads((run / "run.json").read_text(encoding="utf-8")) if (run / "run.json").exists() else {}
     fb = review.load(run)["comments"]
@@ -740,7 +759,8 @@ def make_handler(root: Path):
                 if parts[:2] == ["api", "runs"]:
                     return self._json(list_runs())
                 if parts[0] == "api" and parts[1] == "run" and len(parts) == 3:
-                    return self._json(run_summary(self._run(parts[2])))
+                    run = self._run(parts[2])
+                    return self._json({**run_summary(run), "canvas": load_canvas(run)})
                 if parts[0] == "api" and parts[1] == "run" and len(parts) == 4 and parts[3] == "edits":
                     return self._json(quick_edits.load(self._run(parts[2])))
                 if parts[0] == "api" and parts[1] == "run" and len(parts) == 4 and parts[3] == "cover":

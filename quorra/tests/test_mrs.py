@@ -239,3 +239,107 @@ def test_cli_status_prints_error_items_and_exits_zero(env, tmp_path, monkeypatch
     items = json.loads(capsys.readouterr().out)["mrs"]
     assert items[0]["ref"] == "web-app!1042" and items[0]["state"] == "opened"
     assert items[1]["ref"] == "web-app!6000" and "500" in items[1]["error"]
+
+
+class RetryGL:
+    """Fake GitLab for mrs.retry: the MR's pipelines list (newest first) and the failed jobs of pipeline 9."""
+
+    def __init__(self, pipelines=None, jobs=None, mr_state="opened"):
+        self.mr_state = mr_state
+        self.pipelines = pipelines if pipelines is not None else [{"id": 9, "status": "failed", "web_url": "https://git.example/p/9"},
+                                                                  {"id": 4, "status": "success"}]
+        self.jobs = jobs if jobs is not None else [
+            {"id": 91, "name": "jest", "stage": "test", "status": "failed", "failure_reason": "stuck_or_timeout_failure"},
+            {"id": 90, "name": "lint", "stage": "test", "status": "canceled", "failure_reason": "stuck_pending_no_matching_runners"}]
+        self.gets, self.posts = [], []
+
+    def get_json(self, endpoint, params=None):
+        self.gets.append((endpoint, params))
+        if endpoint.endswith("/merge_requests/1042/pipelines"):
+            return self.pipelines
+        if endpoint.endswith("/merge_requests/1042"):
+            return {"iid": 1042, "state": self.mr_state}
+        if endpoint.endswith("/pipelines/9/jobs") or endpoint.endswith("/pipelines/12/jobs"):
+            page = (params or {}).get("page", 1)
+            return self.jobs[(page - 1) * 100:page * 100]
+        raise AssertionError(endpoint)
+
+    def post_json(self, endpoint, body):
+        self.posts.append((endpoint, body))
+        return {"id": 9, "status": "running"}
+
+
+REF = "web-app!1042"
+
+
+def test_retry_plan_lists_pipeline_and_failed_jobs(env):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    gl = RetryGL()
+    p = mrs.retry_plan(REF, gitlab=gl)
+    assert p["pipeline_id"] == 9 and p["pipeline_status"] == "failed" and len(p["fingerprint"]) == 12
+    assert [(j["id"], j["name"], j["failure_reason"]) for j in p["failed_jobs"]] == [
+        (90, "lint", "stuck_pending_no_matching_runners"), (91, "jest", "stuck_or_timeout_failure")]
+    assert gl.posts == []                                                         # a plan never writes
+
+
+@pytest.mark.parametrize("status", ["running", "pending", "success"])
+def test_retry_plan_refuses_pipeline_with_nothing_to_retry(env, status):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    with pytest.raises(ValueError, match=f"is {status}; there is nothing to retry"):
+        mrs.retry_plan(REF, gitlab=RetryGL(pipelines=[{"id": 9, "status": status}]))
+
+
+def test_retry_plan_refusals_unregistered_closed_no_pipeline_no_jobs(env):
+    with pytest.raises(KeyError, match="not a quorra MR"):
+        mrs.retry_plan("demo-service!536", gitlab=RetryGL())
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    with pytest.raises(ValueError, match="no pipeline"):
+        mrs.retry_plan(REF, gitlab=RetryGL(pipelines=[]))
+    with pytest.raises(ValueError, match="no failed or canceled jobs"):
+        mrs.retry_plan(REF, gitlab=RetryGL(jobs=[]))
+    mr_registry.update(REF, state="merged")
+    with pytest.raises(ValueError, match="not open"):
+        mrs.retry_plan(REF, gitlab=RetryGL())
+
+
+def test_retry_approve_calls_retry_endpoint_once(env):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    fp = mrs.retry_plan(REF, gitlab=RetryGL())["fingerprint"]
+    gl = RetryGL()
+    out = mrs.retry(REF, fp, gitlab=gl)
+    assert gl.posts == [("/projects/team%2Fweb-app/pipelines/9/retry", {})]
+    assert out == {"ref": REF, "pipeline_id": 9, "retried_jobs": [90, 91], "status": "running"}
+
+
+def test_retry_stale_or_wrong_fingerprint_refused_and_new_pipeline_invalidates(env):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    fp = mrs.retry_plan(REF, gitlab=RetryGL())["fingerprint"]
+    gl = RetryGL()
+    with pytest.raises(ValueError, match="fingerprint"):
+        mrs.retry(REF, "000000000000", gitlab=gl)
+    newer = RetryGL(pipelines=[{"id": 12, "status": "failed"}, {"id": 9, "status": "failed"}])
+    with pytest.raises(ValueError, match="fingerprint"):
+        mrs.retry(REF, fp, gitlab=newer)
+    assert gl.posts == [] and newer.posts == []
+
+
+def test_retry_cli_plan_and_bad_approve(env, monkeypatch, capsys):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    monkeypatch.setattr(mrs, "GitLab", RetryGL)
+    assert mrs.main(["retry", REF, "--plan"]) == 0
+    assert json.loads(capsys.readouterr().out)["pipeline_id"] == 9
+    assert mrs.main(["retry", REF, "--approve", "000000000000"]) == 2
+    assert mrs.main(["retry", "demo-service!536", "--plan"]) == 2
+
+
+def test_retry_refuses_mr_closed_on_gitlab(env):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    with pytest.raises(ValueError, match="not open on GitLab"):
+        mrs.retry_plan(REF, gitlab=RetryGL(mr_state="merged"))
+
+
+def test_retry_lists_every_page_of_failed_jobs(env):
+    mrs.register(URL, env, None, "quorra/proj-98", gitlab=FakeGL())
+    jobs = [{"id": i, "name": f"j{i}", "stage": "test", "status": "failed", "failure_reason": "x"} for i in range(1, 151)]
+    p = mrs.retry_plan(REF, gitlab=RetryGL(jobs=jobs))
+    assert len(p["failed_jobs"]) == 150

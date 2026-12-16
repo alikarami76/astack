@@ -916,6 +916,54 @@ def channel(file_id: str) -> Channel:
         return CHANNELS[file_id]
 
 
+# ---------- extensions ----------
+# FLYNN_EXTENSIONS: comma-separated Python modules (importable from PYTHONPATH) that add routes to this server. Each has
+# PREFIX (a path such as "/x/", matched after the optional /flynn prefix), handle(h, method, path, query, me) that
+# writes the whole response through the request handler h, and optionally start(hub, upload_targets), called once
+# when the server is made, with the agent hub and agent_hub.UPLOAD_TARGETS. When sign-in is required, requests need a
+# signed-in session (401 otherwise) unless the module sets PUBLIC = True, in which case it does its own access check;
+# it should check who may use it either way. It reads and limits its own request body. One that fails to load is logged and skipped.
+EXTENSIONS: list = []
+
+
+def load_extensions() -> list:
+    import importlib
+    import agent_hub
+    out = []
+    for name in [n.strip() for n in os.environ.get("FLYNN_EXTENSIONS", "").split(",") if n.strip()]:
+        try:
+            mod = importlib.import_module(name)
+            prefix = getattr(mod, "PREFIX", None)
+            if (not isinstance(prefix, str) or not prefix.startswith("/") or not prefix.endswith("/") or prefix == "/"
+                    or prefix.startswith(("/api/", "/agent/")) or not callable(getattr(mod, "handle", None))):
+                raise TypeError("needs PREFIX like '/x/' (not /api/ or /agent/) and handle()")
+            if callable(getattr(mod, "start", None)):
+                mod.start(agent_hub.HUB, agent_hub.UPLOAD_TARGETS)
+            out.append(mod)
+            log(f"extension {name} on {prefix}")
+        except Exception as e:  # noqa: BLE001 - a broken extension must not stop the server
+            log(f"extension {name} not loaded: {type(e).__name__}: {e}")
+    return out
+
+
+def _extension_for(path: str):
+    return next((m for m in EXTENSIONS if path.startswith(m.PREFIX)), None)
+
+
+def _run_extension(h, ext, method: str, path: str, q: dict) -> None:
+    import session_auth
+    if session_auth.required() and not getattr(ext, "PUBLIC", False) and not h._me():
+        return h._json({"error": "sign in first"}, 401)       # fail closed; PUBLIC = True opts out
+    try:
+        ext.handle(h, method, path, q, h._me())
+    except Exception as e:  # noqa: BLE001 - one extension's bug answers 500, the server keeps running
+        log(f"extension {ext.__name__} {method} {path}: {type(e).__name__}: {e}")
+        try:
+            h._json({"error": "the extension failed"}, 500)
+        except Exception:  # noqa: BLE001 - the response had already started
+            pass
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "flynn-panel/1"
 
@@ -964,6 +1012,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/agent/"):
             import agent_hub
             return agent_hub.handle(self, "GET", path, q, self._me())
+        ext = _extension_for(path)
+        if ext is not None:
+            return _run_extension(self, ext, "GET", path, q)
         if self._gate(path):
             return
         if path == "/api/health":
@@ -1159,10 +1210,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
     def do_POST(self):
-        path = urlparse(self.path).path.removeprefix("/flynn")
+        u = urlparse(self.path)
+        path = u.path.removeprefix("/flynn")
         if path.startswith("/agent/"):
             import agent_hub
             return agent_hub.handle(self, "POST", path, {}, self._me())
+        ext = _extension_for(path)
+        if ext is not None:
+            return _run_extension(self, ext, "POST", path, parse_qs(u.query))
         if self._gate(path):
             return
         b = self._body()
@@ -1465,6 +1520,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(port: int = 8772, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    EXTENSIONS[:] = load_extensions()
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv

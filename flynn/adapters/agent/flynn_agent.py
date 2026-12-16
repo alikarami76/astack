@@ -15,11 +15,15 @@ The desk tools call the server directly with your token. Design system recording
 opens on this computer, and the recording goes to the server when it ends (~/.flynn-agent/recordings). Run folders are made here; the agent uploads each run
 folder the turn changed before it reports the turn finished, so the canvas builds from the same files.
 
+Local commands: a job whose kind is listed under "commands" in config.json runs that fixed command here (no shell;
+the run id is its only argument), streams its output, and uploads only the files its "upload" patterns name.
+
 Files: ~/.flynn-agent/config.json (mode 600), ~/.flynn-agent/flynn (flynn's files), ~/.flynn-agent/agent.log.
 """
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import io
 import json
@@ -27,6 +31,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import sys
 import tarfile
@@ -386,7 +391,7 @@ def place_files(files: dict, text: str) -> str:
     return text
 
 
-RUN_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*[a-z0-9]$")
+RUN_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*[a-z0-9]\Z", re.ASCII)
 
 
 def fetch_run(srv: Server, rid: str) -> int:
@@ -554,6 +559,145 @@ def app_job(srv: Server, job: dict) -> None:
         res["t"] = "result"
         log(f"app {op} {name}: {res['error'][:120]}")
     send_event(srv, job["id"], res)
+
+
+# ---------- local commands ----------
+# A job whose kind is a key of config.json "commands" runs that fixed command on this computer, without a shell, and
+# the run id is the only thing the server chooses (it must look like 2026-11-04-name). For example:
+#   "commands": {"report": {"argv": ["/usr/bin/python3", "-m", "tool", "build", "{run_dir}"], "cwd": "~/tool",
+#                "runs": "~/tool/runs", "writable": ["input.json"], "upload": ["out/*", "summary.json"],
+#                "upload_target": "tool", "timeout": 3600}}
+# {run} and {run_dir} (runs/<run>) are filled in. The job may first write only the "writable" files into the run
+# folder. Output lines go back as {"t": "log"} events; then the files matching "upload" (fnmatch patterns relative to
+# the run folder) are sent, never anything inside a folder named cache; the job ends with one {"t": "result"}. One
+# command runs at a time. Files are uploaded even when the command failed or timed out (partial output). A kind that is neither built in nor listed gets an error result instead of silence.
+WRITE_MAX = 4 * 1024 * 1024
+LOG_BATCH = 20
+_CMD_LOCK = threading.Lock()
+CMD_RUNNING: set[str] = set()
+
+
+def busy(worker) -> bool:
+    """True while a turn, a recording or a local command runs: the agent must not restart then."""
+    return bool(worker.job is not None or RECORDINGS or CMD_RUNNING)
+
+
+def _command_spec(kind: str) -> dict | None:
+    cmds = config().get("commands")
+    spec = cmds.get(kind) if isinstance(cmds, dict) else None
+    if isinstance(spec, dict) and isinstance(spec.get("argv"), list) and spec["argv"] and spec.get("runs"):
+        return spec
+    return None
+
+
+def upload_files(run_dir: Path, patterns: list[str]) -> list[Path]:
+    out = []
+    root = run_dir.resolve()
+    for f in sorted(run_dir.rglob("*")):
+        if not f.is_file() or f.is_symlink() or not f.resolve().is_relative_to(root):
+            continue
+        rel = f.relative_to(run_dir)
+        if "cache" in rel.parts or "__pycache__" in rel.parts:
+            continue                                    # raw query results never leave this computer
+        if any(fnmatch.fnmatchcase(rel.as_posix(), p) for p in patterns):
+            out.append(f)
+    return out
+
+
+def pack_files(run_dir: Path, files: list[Path]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for f in files:
+            tf.add(f, arcname=f.relative_to(run_dir).as_posix(), recursive=False)
+    return buf.getvalue()
+
+
+def _stream(srv: Server, jid: str, argv: list[str], cwd: Path, timeout: float) -> tuple[int | None, list[str], str]:
+    import subprocess
+    try:
+        p = subprocess.Popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, errors="replace",
+                             start_new_session=True)
+    except OSError as e:
+        return None, [], f"could not start {argv[0]}: {e}"[:300]
+    timed_out = threading.Event()
+
+    def kill():
+        timed_out.set()
+        try:
+            os.killpg(p.pid, signal.SIGKILL)         # the command and everything it started
+        except (ProcessLookupError, PermissionError):
+            p.kill()
+    timer = threading.Timer(timeout, kill)
+    timer.start()
+    tail: list[str] = []
+    batch: list[str] = []
+    last = time.time()
+    try:
+        for line in p.stdout:
+            line = line.rstrip("\n")[:500]
+            tail = (tail + [line])[-20:]
+            batch.append(line)
+            if len(batch) >= LOG_BATCH or time.time() - last > 2:
+                send_event(srv, jid, {"t": "log", "lines": batch})
+                batch, last = [], time.time()
+        code = p.wait()
+    finally:
+        timer.cancel()
+    if batch:
+        send_event(srv, jid, {"t": "log", "lines": batch})
+    if timed_out.is_set():
+        return code, tail, f"stopped after {timeout:g}s"
+    return code, tail, "" if code == 0 else f"exited {code}"
+
+
+def command_job(srv: Server, job: dict) -> None:
+    jid, kind = str(job.get("id") or ""), str(job.get("kind") or "")
+
+    def result(**kw):
+        send_event(srv, jid, {"t": "result", **kw})
+    spec = _command_spec(kind)
+    if spec is None:
+        log(f"job {jid[:8]}: refused unknown kind {kind[:40]!r}")
+        return result(ok=False, error=f"this computer does not run '{kind[:40]}' jobs (not in the agent's config.json commands)")
+    args = job.get("args") if isinstance(job.get("args"), dict) else {}
+    run = str(args.get("run") or "")
+    if set(args) != {"run"} or not RUN_NAME.match(run):
+        return result(ok=False, error="bad arguments: only a run id like 2026-11-04-name is accepted")
+    writes = job.get("write") or {}
+    allowed = sorted(str(x) for x in spec.get("writable") or [])
+    if not isinstance(writes, dict) or any(k not in allowed or not isinstance(v, str) or len(v.encode()) > WRITE_MAX
+                                           for k, v in writes.items()):
+        return result(ok=False, error=f"refused files: only {allowed} may be written")
+    run_dir = Path(str(spec["runs"])).expanduser() / run
+    CMD_RUNNING.add(jid)                                 # counted while it waits for its turn, too
+    with _CMD_LOCK:
+        try:
+            send_event(srv, jid, {"t": "started", "host": socket.gethostname()[:60]})
+            run_dir.mkdir(parents=True, exist_ok=True)
+            for name, text in writes.items():
+                tmp = run_dir / (name + ".part")
+                tmp.unlink(missing_ok=True)              # never write through a planted link
+                tmp.write_text(text, encoding="utf-8")
+                tmp.replace(run_dir / name)
+            argv = [str(a).replace("{run_dir}", str(run_dir)).replace("{run}", run) for a in spec["argv"]]
+            log(f"job {jid[:8]} {kind}: {run}")
+            code, tail, err = _stream(srv, jid, argv, Path(str(spec.get("cwd") or "~")).expanduser(),
+                                      float(spec.get("timeout") or 3600))
+            uploaded = 0
+            files = upload_files(run_dir, [str(p) for p in spec.get("upload") or []])
+            if files:
+                fields = {"run": run, **({"target": str(spec["upload_target"])} if spec.get("upload_target") else {})}
+                try:
+                    post_tgz(srv, "/flynn/agent/run-upload", fields, pack_files(run_dir, files))
+                    uploaded = len(files)
+                except Exception as e:  # noqa: BLE001 - reported in the result
+                    err = err or f"upload failed: {e}"[:300]
+            result(ok=code == 0 and not err, code=code, tail=tail, uploaded=uploaded, run_dir=str(run_dir), error=err)
+        except Exception as e:  # noqa: BLE001 - a job always ends with a result
+            result(ok=False, error=f"{type(e).__name__}: {e}"[:300])
+        finally:
+            CMD_RUNNING.discard(jid)
 
 
 _CLAUDE: dict = {}
@@ -803,6 +947,8 @@ def handle_job(srv: Server, worker: "Worker", job: dict) -> None:
         threading.Thread(target=app_job, args=(srv, job), daemon=True).start()
     elif job.get("kind") == "turn":
         threading.Thread(target=worker.run, args=(job,), daemon=True).start()
+    else:   # a local command from config.json, or an error result for a kind this agent does not know
+        threading.Thread(target=command_job, args=(srv, job), daemon=True).start()
 
 
 class Refused(Exception):
@@ -914,7 +1060,7 @@ def serve(srv: Server) -> int:
 
     def on_bundle(stamp):
         """The server has new flynn files (a redeploy): update, then restart on the new agent code."""
-        if not stamp or stamp == state["v"] or worker.job is not None or RECORDINGS:
+        if not stamp or stamp == state["v"] or busy(worker):
             return
         try:
             if update(srv) != stamp:
@@ -985,7 +1131,7 @@ def main(argv=None) -> int:
         except (urllib.error.URLError, OSError) as e:
             print(f"Can't reach {a[1]}: {e}")
             return 2
-        save_config({"url": srv.url, "token": srv.token, "email": who.get("email")})
+        save_config({**c, "url": srv.url, "token": srv.token, "email": who.get("email")})
         print(f"Signed in to {srv.url} as {who.get('email')}.")
         return 0
     if not c.get("url") or not c.get("token"):

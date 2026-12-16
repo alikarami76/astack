@@ -187,6 +187,9 @@
     },
     "notifier": {
       "profile": "php"
+    },
+    "shared-lib-shared": {
+      "profile": "php"
     }
   }
 }

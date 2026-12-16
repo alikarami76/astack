@@ -314,6 +314,16 @@ def test_body_contract_is_not_rtl(env):
     assert not doc._body(p.read_text())[1].startswith("<div dir")
 
 
+def test_body_trd_with_lang_fa_is_rtl(env):
+    _t, run, _r, _s = env
+    p = doc.new(run, "trd", "t1")
+    text = p.read_text()
+    assert not doc._body(text)[1].startswith("<div dir")
+    first = text.split("\n", 1)[0]
+    fa = text.replace(first, first.replace(" -->", " lang=fa -->"), 1)
+    assert doc._body(fa)[1].startswith('<div dir="rtl">')
+
+
 def test_create_error_gets_check_cts_hint(env):
     _t, run, _r, _s = env
     fake = FakeConfluence()

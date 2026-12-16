@@ -8,3 +8,6 @@ adapter = "flynn/kb/vec_adapter.py"
 
 [quorra]
 adapter = "quorra/kb/vec_adapter.py"
+
+[tron]
+adapter = "tron/kb/vec_adapter.py"

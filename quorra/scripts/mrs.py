@@ -4,7 +4,8 @@ approved replies into existing threads. GitLab reads are GET; the only write is 
 GitLab is untrusted data and is scrubbed before it is shown or saved.
   mrs.py register <mr-url> --run <run> --branch quorra/<slug> [--jira PROJ-n]
   mrs.py status [<repo>!<iid> ...] [--out DIR]
-  mrs.py reply <batch.json> --plan | --approve <fingerprint>"""
+  mrs.py reply <batch.json> --plan | --approve <fingerprint>
+  mrs.py retry <repo>!<iid> --plan | --approve <fingerprint>   (retries the failed jobs of the MR's newest pipeline)"""
 from __future__ import annotations
 
 import argparse
@@ -180,6 +181,57 @@ def reply(batch_file, approve: str, gitlab=None) -> list[dict]:
     return out
 
 
+RETRYABLE = ("failed", "canceled")
+
+
+def retry_plan(ref: str, gitlab=None) -> dict:
+    """The newest pipeline of a registered, open MR and its failed or canceled jobs. Refuses a pipeline that is
+    running, pending or green. The fingerprint covers the ref, the pipeline id and the failed job ids, so a new
+    pipeline (or a job that changed state) invalidates an earlier approval."""
+    e = mr_registry.get(ref)
+    if e.get("state") != "opened":
+        raise ValueError(f"{ref} is not open")
+    gl = gitlab or GitLab()
+    pid = project_id(e["project"])
+    pipelines = gl.get_json(f"/projects/{pid}/merge_requests/{e['iid']}/pipelines") or []
+    if not pipelines:
+        raise ValueError(f"{ref} has no pipeline to retry")
+    mr = gl.get_json(f"/projects/{pid}/merge_requests/{e['iid']}") or {}
+    if mr.get("state") != "opened":
+        raise ValueError(f"{ref} is not open on GitLab ({_s(mr.get('state'))})")
+    pl = max(pipelines, key=lambda x: x["id"])
+    if pl["status"] not in RETRYABLE:
+        raise ValueError(f"the newest pipeline of {ref} is {_s(pl['status'])}; there is nothing to retry")
+    jobs, page = [], 1
+    while True:
+        batch = gl.get_json(f"/projects/{pid}/pipelines/{pl['id']}/jobs",
+                            {"scope[]": ["failed", "canceled"], "per_page": 100, "page": page}) or []
+        jobs += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    if not jobs:
+        raise ValueError(f"pipeline {pl['id']} of {ref} is {_s(pl['status'])} but has no failed or canceled jobs to retry")
+    p = {"ref": ref, "pipeline_id": pl["id"], "pipeline_status": _s(pl["status"]), "pipeline_url": _s(pl.get("web_url")),
+         "failed_jobs": [{"id": j["id"], "name": _s(j.get("name")), "stage": _s(j.get("stage")), "status": _s(j.get("status")),
+                          "failure_reason": _s(j.get("failure_reason"))}
+                         for j in sorted(jobs, key=lambda j: j["id"])]}
+    p["fingerprint"] = publish.fingerprint({"ref": ref, "pipeline_id": pl["id"],
+                                            "failed_job_ids": [j["id"] for j in p["failed_jobs"]]})
+    return p
+
+
+def retry(ref: str, approve: str, gitlab=None) -> dict:
+    gl = gitlab or GitLab()
+    p = retry_plan(ref, gitlab=gl)
+    if p["fingerprint"] != approve:
+        raise ValueError("the pipeline changed since the user approved the retry (fingerprint mismatch)")
+    e = mr_registry.get(ref)
+    res = gl.post_json(f"/projects/{project_id(e['project'])}/pipelines/{p['pipeline_id']}/retry", {})
+    return {"ref": ref, "pipeline_id": p["pipeline_id"], "retried_jobs": [j["id"] for j in p["failed_jobs"]],
+            "status": (res or {}).get("status")}
+
+
 def _summary(res: dict) -> dict:
     return {"file": res["file"], "mrs": [m if "error" in m else {
         "ref": m["ref"], "state": m["state"], "merge_status": m["merge_status"],
@@ -204,9 +256,16 @@ def main(argv=None) -> int:
     g = rp.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true")
     g.add_argument("--approve")
+    rt = sub.add_parser("retry")
+    rt.add_argument("ref")
+    g2 = rt.add_mutually_exclusive_group(required=True)
+    g2.add_argument("--plan", action="store_true")
+    g2.add_argument("--approve")
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "register":
+        if a.cmd == "retry":
+            out = retry_plan(a.ref) if a.plan else {"retried": retry(a.ref, a.approve)}
+        elif a.cmd == "register":
             out = {"registered": register(a.url, a.run, a.jira, a.branch)}
         elif a.cmd == "status":
             out = _summary(status(a.refs or None, out_dir=a.out))

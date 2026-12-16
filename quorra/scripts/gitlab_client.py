@@ -1,5 +1,5 @@
 """GitLab HTTP for quorra: verifying SSL, same-origin redirects only, the token only in a header and never printed.
-Reads use the read credentials file; writes (MR creation, thread replies) the write credentials file."""
+Reads use the read-only skill's credentials; writes (MR creation, thread replies, MR description edits) the MR skill's credentials."""
 from __future__ import annotations
 
 import http.client
@@ -102,3 +102,6 @@ class GitLab:
 
     def post_json(self, endpoint: str, body: dict) -> dict:
         return json.loads(self._open("POST", endpoint, None, body, True))
+
+    def put_json(self, endpoint: str, body: dict) -> dict:
+        return json.loads(self._open("PUT", endpoint, None, body, True))

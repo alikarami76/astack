@@ -58,14 +58,15 @@ def clone_for(repo: str, sha: str) -> Path | None:
 
 
 def parse_meta(text: str) -> dict:
-    """The quorra-doc line as {doc_id, type, run, shas}; {} when the draft has none."""
+    """The quorra-doc line as {doc_id, type, run, shas, lang}; {} when the draft has none."""
     for raw in text.split("\n")[:5]:
         m = META_RE.match(raw.strip())
         if not m:
             continue
         kv = dict(tok.split("=", 1) for tok in m.group("body").split() if "=" in tok)
         shas = dict(t.split("@", 1) for t in kv.get("shas", "").split(",") if "@" in t)
-        return {"doc_id": kv.get("doc_id", ""), "type": kv.get("type", ""), "run": kv.get("run", ""), "shas": shas}
+        return {"doc_id": kv.get("doc_id", ""), "type": kv.get("type", ""), "run": kv.get("run", ""), "shas": shas,
+                "lang": kv.get("lang", "")}
     return {}
 
 

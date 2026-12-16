@@ -780,3 +780,22 @@ def test_check_records_only_and_dirty(ws):
     assert res["only"] == ["lint"] and res["dirty"] is True
     saved = json.loads((clone / ".git" / "quorra-checks.json").read_text())
     assert saved["only"] == ["lint"] and saved["dirty"] is True
+
+
+def test_prepare_local_project_without_gitlab(tmp_path, monkeypatch):
+    """agent-os is a local-only project: no GitLab origin, and pushing stays impossible."""
+    src, sha = _src(tmp_path, "shared-lib", {"README.md": "x\n"})
+    _git(src, "branch", "-m", "master", "main")
+    (tmp_path / "repos.json").write_text(json.dumps(
+        {"shared-lib": {"path": str(src), "gitlab": None, "ref": "main", "lang": "python"}}))
+    checks = {"profiles": {"py": {"install": None, "checks": []}}, "repos": {"shared-lib": {"profile": "py"}}}
+    (tmp_path / "checks.json").write_text(json.dumps(checks))
+    monkeypatch.setenv("QUORRA_REPOS", str(tmp_path / "repos.json"))
+    monkeypatch.setenv("QUORRA_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setenv("QUORRA_CHECKS", str(tmp_path / "checks.json"))
+    monkeypatch.setenv("QUORRA_INDEX_DIR", str(tmp_path / "index"))
+    r = work.prepare("shared-lib", "first")
+    clone = work.clone_path("shared-lib")
+    assert r["base"] == sha and r["branch"] == "quorra/first"
+    assert _git(clone, "remote").split() == ["local"]
+    assert _git(clone, "config", "remote.local.pushurl") == work.NO_PUSH_URL

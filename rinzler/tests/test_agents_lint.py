@@ -32,7 +32,7 @@ def test_lead_preloads_core_and_states_the_hard_rules():
                    "Never use production data or production endpoints for destructive tests", "SELECT-only",
                    "only after his explicit yes", "logs in by hand", "Do not commit or push",
                    "never write into the caller's project unless the brief explicitly asks",
-                   'Skill tool with skill "rinzler-core"', "your-db-skill", "your-db-analyst"):
+                   'Skill tool with skill "rinzler-core"', "your-db-analyst"):
         assert phrase in body, phrase
 
 

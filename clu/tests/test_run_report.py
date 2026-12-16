@@ -11,6 +11,8 @@ def _analysis(tmp_path, value=120.0):
     csv = tmp_path / "orders.csv"
     csv.write_text("month,orders,payable\n1,10,1000\n2,20,2600\n")
     steps = {"question": "What is AOV by month?", "decision": "set the coupon floor",
+             "summary": "Average order value per month from the dashboard export, weighted by orders.",
+             "findings": ["AOV was 120 dollars per order over the two months."],
              "definitions": [{"term": "AOV", "meaning": "payable price per order"}],
              "steps": [{"step": "execute", "what": "monthly orders and payable", "why": "AOV needs both"}],
              "data": [{"source": "file:" + str(csv), "table": "orders export", "grain": "month", "window": "2 months"}],
@@ -18,7 +20,7 @@ def _analysis(tmp_path, value=120.0):
                           "explain": "Reads the monthly order totals exported from the dashboard."}],
              "aggregations": [{"name": "aov", "inputs": ["q1"], "how": "sum of payable / sum of orders",
                                "explain": "Weighted by orders, so busy months count more.",
-                               "code": ["aov = q1.payable.sum() / q1.orders.sum()", "aov"]}],
+                               "code": ["# total payable over total orders", "aov = q1.payable.sum() / q1.orders.sum()", "aov"]}],
              "headline": [{"name": "aov", "value": value, "unit": "dollars per order", "expr": "aov"}],
              "caveats": ["Excludes B2B."]}
     (d / "analysis_steps.json").write_text(json.dumps(steps))
@@ -36,7 +38,7 @@ def test_scaffold_writes_template_that_check_refuses(kbenv, tmp_path):
 def test_notebook_is_valid_ipynb_with_explanations(kbenv, tmp_path):
     d, _ = _analysis(tmp_path)
     (d / "queries").mkdir(exist_ok=True)
-    (d / "queries/q2.sql").write_text("SELECT 1 AS x FROM t WHERE id < 10")
+    (d / "queries/q2.sql").write_text("-- one row per id\nSELECT 1 AS x FROM t WHERE id < 10")
     st = json.loads((d / "analysis_steps.json").read_text())
     st["queries"].append({"name": "q2", "source": "mysql:warehouse", "sql_file": "queries/q2.sql", "purpose": "p",
                           "explain": "Counts rows."})
@@ -89,7 +91,7 @@ def test_build_lists_unlisted_sql_and_handles_older_run_shapes(kbenv, tmp_path):
 def test_sql_with_backslashes_and_quotes_is_embedded_exactly(kbenv, tmp_path):
     d, _ = _analysis(tmp_path)
     (d / "queries").mkdir(exist_ok=True)
-    sql = "SELECT REGEXP_REPLACE(title, '\\\\d+', '') AS t, 'O\\'Reilly' AS n FROM x WHERE id < 5"
+    sql = "-- strip digits\nSELECT REGEXP_REPLACE(title, '\\\\d+', '') AS t, 'O\\'Reilly' AS n FROM x WHERE id < 5"
     (d / "queries/q2.sql").write_text(sql)
     st = json.loads((d / "analysis_steps.json").read_text())
     st["queries"].append({"name": "q2", "source": "mysql:warehouse", "sql_file": "queries/q2.sql", "purpose": "p", "explain": "e"})
@@ -106,7 +108,7 @@ def test_cached_mode_never_queries_live(kbenv, tmp_path):
     (d / "queries").mkdir(exist_ok=True)
     (d / "results").mkdir(exist_ok=True)
     for i in (1, 2):
-        (d / f"queries/c{i}.sql").write_text(f"SELECT {i} AS x FROM t WHERE id = {i}")
+        (d / f"queries/c{i}.sql").write_text(f"-- chunk {i}\nSELECT {i} AS x FROM t WHERE id = {i}")
     (d / "results/c1.csv").write_text("x\n1\n")
     (d / "results/c2.json").write_text(json.dumps({"rows": [{"x": 2}]}))
     st = json.loads((d / "analysis_steps.json").read_text())
@@ -132,4 +134,34 @@ def test_check_refuses_claims_that_disagree_with_headline(kbenv, tmp_path):
 def test_check_refuses_non_numeric_headline(kbenv, tmp_path):
     d, _ = _analysis(tmp_path, value=None)
     with pytest.raises(ValueError, match="plain number"):
+        run_report.check(d)
+
+
+def test_notebook_opens_with_summary_findings_and_params(kbenv, tmp_path):
+    d, _ = _analysis(tmp_path)
+    (d / "queries").mkdir(exist_ok=True)
+    (d / "queries/q2.sql").write_text("-- orders in the window\nSELECT 1 AS x FROM t WHERE d >= '2026-11-18'")
+    st = json.loads((d / "analysis_steps.json").read_text())
+    st["queries"].append({"name": "q2", "source": "mysql:warehouse", "sql_file": "queries/q2.sql", "purpose": "p", "explain": "e"})
+    st["params"] = [{"name": "WINDOW_START", "value": "2026-11-18", "literal": "2026-11-18", "meaning": "first day"}]
+    (d / "analysis_steps.json").write_text(json.dumps(st))
+    run_report.build(d)
+    cells = json.loads((d / "reproduce.ipynb").read_text())["cells"]
+    heads = ["".join(c["source"]).split("\n")[0] for c in cells if c["cell_type"] == "markdown"]
+    assert heads[1] == "## What this analysis is" and heads[2] == "## What it tells us"
+    assert "## Parameters you can change" in heads
+    code = "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "code")
+    assert "WINDOW_START = '2026-11-18'" in code and ".replace('2026-11-18', str(WINDOW_START))" in code
+    ns = {"WINDOW_START": "2025-01-01", "run_sql": lambda *a, **k: None}
+    cell = next("".join(c["source"]) for c in cells if "SQL_Q2 =" in "".join(c["source"]))
+    exec(cell.split("q2 = run_sql")[0], ns)
+    assert "2025-01-01" in ns["SQL_Q2"] and "2026-11-18" not in ns["SQL_Q2"]
+
+
+def test_check_refuses_missing_findings_and_uncommented_code(kbenv, tmp_path):
+    d, st = _analysis(tmp_path)
+    st.pop("findings")
+    st["aggregations"][0]["code"] = ["aov = q1.payable.sum() / q1.orders.sum()", "aov"]
+    (d / "analysis_steps.json").write_text(json.dumps(st))
+    with pytest.raises(ValueError, match="findings is empty.*no # comments|no # comments.*findings is empty"):
         run_report.check(d)

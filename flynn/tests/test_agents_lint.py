@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FLYNN = "$HOME/agent-stack/flynn"
 MODELS = {"flynn": "opus", "flynn-scout": "sonnet", "flynn-librarian": "sonnet", "flynn-composer": "sonnet",
           "flynn-renderer": "sonnet", "flynn-critic": "sonnet", "flynn-checker": "haiku", "flynn-curator": "haiku",
-          "flynn-fresh-eyes": "sonnet"}
+          "flynn-fresh-eyes": "sonnet", "flynn-usability": "sonnet"}
 
 
 def fm(p: Path) -> dict:

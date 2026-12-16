@@ -23,5 +23,5 @@ Write the expected rule as a function in `$RINZLER/scripts/product_rules.py` (sh
 
 ## Reconciliation against real data (read-only)
 1. Write the SELECT; check it: `python3 "$RINZLER/scripts/datasim.py" sqlcheck <query.sql>`.
-2. Run it through the owner's skill: `your-db-skill` when the check ties code to data (most product reconciliations), `your-db-analyst` for pure counts. Demo databases first; production data only read, only with a reason, aggregated where possible, and never copied into the KB or a bug.
+2. Run it through the owner's `your-db-analyst` skill (it covers checks that tie code to data and pure counts; `--env demo` for demo, `find <table|Entity>` to pick the engine). Demo databases first; production data only read, only with a reason, aggregated where possible, and never copied into the KB or a bug.
 3. Export the expected values (from the oracle) and the actual values (from the query) as CSV with a shared key, then `datasim.py reconcile <expected.csv> <actual.csv> --key <id> --cols <a,b> [--tol 0]`.

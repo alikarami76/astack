@@ -107,7 +107,8 @@ def _body(text: str) -> tuple[str, str]:
     title = lines.pop(title_ix)[2:].strip()
     md = doc_check.COMMENT_RE.sub("", "\n".join(lines))
     html = confluence_client.md_to_storage(md.strip("\n"))
-    if (doc_check.parse_meta(text).get("type")) == "decision":
+    meta = doc_check.parse_meta(text)
+    if meta.get("type") == "decision" or meta.get("lang") == "fa":
         html = f'<div dir="rtl">{html}</div>'
     return title, html + "\n" + meta_line
 

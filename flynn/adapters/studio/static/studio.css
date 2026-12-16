@@ -59,7 +59,22 @@ a.brand:hover .word { color: var(--ice); }
   background: radial-gradient(ellipse at 50% 35%, transparent 45%, rgba(11, 14, 19, .75) 100%); }
 .stage.panning { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; gap: 96px; padding: 80px; align-items: flex-start; z-index: 2; }
+.world.grouped { gap: 200px; }
+.group { flex: none; }
+.group .ghead { margin-bottom: 72px; }
+.group .ghead h2 { margin: 0; font-size: 64px; line-height: 1.1; letter-spacing: -.02em; color: var(--ink); font-weight: 650; white-space: nowrap; }
+.group .ghead p { margin: 14px 0 0; font-size: 30px; color: var(--muted); }
+.gcols { display: flex; gap: 120px; align-items: flex-start; }
+.gcol { display: flex; flex-direction: column; gap: 80px; align-items: flex-start; }
+.gcol[hidden], .group .ghead p[hidden] { display: none; }
 .frame { flex: none; }
+.frame.phone { width: 402px; }
+.frame.phone .fhead { flex-wrap: wrap; white-space: normal; row-gap: 8px; }
+.frame.phone .paper { width: 402px; height: 874px; border-radius: 48px; background: #000;
+  box-shadow: 0 0 0 7px #0c0d10, 0 0 0 8px rgba(150, 226, 255, .22), 0 40px 80px -30px rgba(0, 0, 0, .85); }
+.frame.phone:hover .paper { box-shadow: 0 0 0 7px #0c0d10, 0 0 0 8px rgba(150, 226, 255, .45), 0 40px 80px -30px rgba(0, 0, 0, .85); }
+.frame.phone.picked .paper { box-shadow: 0 0 0 7px #0c0d10, 0 0 0 10px var(--light), 0 0 48px 2px var(--halo-faint); }
+.frame.phone.focus .paper { box-shadow: 0 0 0 7px #0c0d10, 0 0 0 9px var(--light-2), 0 0 32px var(--halo); }
 .frame .fhead { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; font-size: 22px; color: var(--muted); white-space: nowrap; }
 .frame .fhead .name { color: var(--ink); font-weight: 600; letter-spacing: -.01em; }
 .frame .fhead .pill { font-size: 15px; padding: 5px 12px; }

@@ -4,10 +4,14 @@ of the exact plan the user approved. Work clones themselves stay push-locked. No
   publish.py plan <run>                                (reads <run>/publish-request.json, writes publish-plan.json)
   publish.py push <run> --approve <fingerprint>
   publish.py update <repo>!<iid> --plan               (prints the new commits and their fingerprint)
-  publish.py update <repo>!<iid> --approve <fingerprint>"""
+  publish.py update <repo>!<iid> --approve <fingerprint>
+  publish.py describe <repo>!<iid> --file <description.md> --plan   (diff of the current and new MR description)
+  publish.py describe <repo>!<iid> --file <description.md> --approve <fingerprint>"""
 from __future__ import annotations
 
 import argparse
+import difflib
+import hashlib
 import json
 import os
 import re
@@ -338,6 +342,55 @@ def update(ref: str, approve: str) -> dict:
     return {"ref": ref, "pushed": pushed, "head": up["head"]}
 
 
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def _norm(text: str) -> str:
+    return text.replace("\r\n", "\n").rstrip()
+
+
+def _describe(ref: str, file, gl) -> tuple[dict, str]:
+    """Replaces the description of an open quorra MR. The plan shows a unified diff of the live description against
+    the new text; the fingerprint covers the ref and both hashes, so an edit by someone else in between, or a
+    changed file, invalidates the approval."""
+    e = mr_registry.get(ref)
+    if e.get("state") != "opened":
+        raise PublishError(f"{ref} is not open ({e.get('state')})")
+    if e["repo"] not in work.WRITABLE:
+        raise PublishError(f"{e['repo']} is not a repo quorra may change (allowed: {', '.join(work.WRITABLE)})")
+    new = _norm(Path(file).read_text(encoding="utf-8"))
+    if not new:
+        raise PublishError("the new description is empty")
+    _text_ok(new, f"the new description of {ref}")
+    mr = (gl or GitLab()).get_json(f"/projects/{project_id(e['project'])}/merge_requests/{e['iid']}")
+    if mr.get("state") != "opened":
+        raise PublishError(f"{ref} is not open on GitLab ({mr.get('state')})")
+    cur = _norm(mr.get("description") or "")
+    if cur == new:
+        raise PublishError(f"the description of {ref} is already this text")
+    diff = "".join(difflib.unified_diff(cur.splitlines(keepends=True), new.splitlines(keepends=True),
+                                        "current description", "new description"))
+    p = {"ref": ref, "current_sha": _sha(cur), "new_sha": _sha(new), "diff": work._safe(diff)}
+    p["fingerprint"] = fingerprint({"ref": ref, "current_sha": p["current_sha"], "new_sha": p["new_sha"]})
+    return p, new
+
+
+def describe_plan(ref: str, file, gitlab=None) -> dict:
+    return _describe(ref, file, gitlab)[0]
+
+
+def describe(ref: str, file, approve: str, gitlab=None) -> dict:
+    gl = gitlab or GitLab()
+    p, new = _describe(ref, file, gl)
+    if p["fingerprint"] != approve:
+        raise PublishError("the description changed since the user approved it, here or on GitLab "
+                           "(fingerprint mismatch); show the user the new diff")
+    e = mr_registry.get(ref)
+    gl.put_json(f"/projects/{project_id(e['project'])}/merge_requests/{e['iid']}", {"description": new})
+    return {"ref": ref, "described": True, "new_sha": p["new_sha"]}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="publish.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -350,9 +403,17 @@ def main(argv=None) -> int:
     g = u.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true")
     g.add_argument("--approve")
+    d = sub.add_parser("describe")
+    d.add_argument("ref")
+    d.add_argument("--file", required=True)
+    g2 = d.add_mutually_exclusive_group(required=True)
+    g2.add_argument("--plan", action="store_true")
+    g2.add_argument("--approve")
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "plan":
+        if a.cmd == "describe":
+            res = describe_plan(a.ref, a.file) if a.plan else describe(a.ref, a.file, a.approve)
+        elif a.cmd == "plan":
             res = plan(Path(a.run))
         elif a.cmd == "push":
             res = push(Path(a.run), a.approve)

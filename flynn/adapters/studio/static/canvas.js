@@ -5,7 +5,7 @@
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const stage = $("stage"), world = $("world");
   const label = n => n === "main" ? "A" : n.length <= 2 ? n.toUpperCase() : n;  // page/ is option A
-  let run = null, comments = [], shownVersions = new Set(), z = 0.4, tx = 0, ty = 0, fitted = false;
+  let userMoved = false, run = null, comments = [], shownVersions = new Set(), z = 0.4, tx = 0, ty = 0, fitted = false;
 
   const EXPORTS = [
     { kind: "pdf", label: "PDF", note: "one page" },
@@ -27,28 +27,33 @@
 
   // ---- canvas transform
   function apply() { world.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`; $("zval").textContent = Math.round(z * 100) + "%"; }
+  const minZ = () => grouped() ? 0.03 : 0.08;
   function zoomAt(nz, cx, cy) {
-    nz = Math.min(2, Math.max(0.08, nz));
+    userMoved = true;
+    nz = Math.min(2, Math.max(minZ(), nz));
     const r = stage.getBoundingClientRect(); cx = (cx ?? r.width / 2); cy = (cy ?? r.height / 3);
     tx = cx - (cx - tx) * (nz / z); ty = cy - (cy - ty) * (nz / z); z = nz; apply();
   }
   function fit() {
     const r = stage.getBoundingClientRect(), w = world.scrollWidth || 1;
-    z = Math.min(1, Math.max(0.08, (r.width - 40) / w)); tx = 20; ty = 10; apply();
+    if (grouped()) { const h = world.scrollHeight || 1; z = Math.min(1, Math.max(minZ(), Math.min((r.width - 40) / w, (r.height - 20) / h))); }   // the whole grouped world, both ways
+    else z = Math.min(1, Math.max(0.08, (r.width - 40) / w));
+    tx = 20; ty = 10; apply();
   }
   stage.addEventListener("wheel", e => {
     e.preventDefault();
+    userMoved = true;
     if (e.ctrlKey || e.metaKey) { const r = stage.getBoundingClientRect(); zoomAt(z * Math.exp(-e.deltaY * 0.0022), e.clientX - r.left, e.clientY - r.top); }
     else { tx -= e.deltaX; ty -= e.deltaY; apply(); }
   }, { passive: false });
   let drag = null;
   const hint = document.querySelector(".hint");
   stage.addEventListener("mousedown", () => hint && setTimeout(() => hint.classList.add("gone"), 600), { once: true });
-  stage.addEventListener("mousedown", e => { if (e.target.closest("button, a, select")) return; drag = { x: e.clientX, y: e.clientY, tx, ty }; stage.classList.add("panning"); });
+  stage.addEventListener("mousedown", e => { if (e.target.closest("button, a, select")) return; userMoved = true; drag = { x: e.clientX, y: e.clientY, tx, ty }; stage.classList.add("panning"); });
   addEventListener("mousemove", e => { if (!drag) return; tx = drag.tx + e.clientX - drag.x; ty = drag.ty + e.clientY - drag.y; apply(); });
   addEventListener("mouseup", () => { drag = null; stage.classList.remove("panning"); });
   $("zin").onclick = () => zoomAt(z * 1.25); $("zout").onclick = () => zoomAt(z / 1.25);
-  $("zfit").onclick = fit; $("z100").onclick = () => zoomAt(1);
+  $("zfit").onclick = () => { fit(); userMoved = false; }; $("z100").onclick = () => zoomAt(1);
 
   // ---- frames
   function frameHTML(f) {
@@ -62,22 +67,64 @@
     }
     const picked = run.decision && run.decision.option === f.option && !f.version;
     const open = comments.filter(c => c.status === "open" && (c.page || "page/index.html") === f.page).length;
-    return `<div class="frame ${f.version ? "version" : ""} ${picked ? "picked" : ""}" data-key="${esc(f.key)}" data-page="${esc(f.page)}" data-option="${esc(f.option)}" data-version="${esc(f.version || "")}">
+    return `<div class="frame ${f.version ? "version" : ""} ${picked ? "picked" : ""} ${f.phone ? "phone" : ""}" ${f.phone ? 'data-device="phone"' : ""} data-key="${esc(f.key)}" data-page="${esc(f.page)}" data-option="${esc(f.option)}" data-version="${esc(f.version || "")}">
       <div class="fhead"><span class="name">${esc(f.title)}</span>
         ${picked ? '<span class="pill ink">picked</span>' : ""}${open ? `<span class="pill red">${open} open</span>` : ""}
         <span class="actions">
           ${f.version ? "" : `<a class="btn ghost" target="_blank" href="${R(f.page)}" title="Open the page and press C to pin a comment">Comment ↗</a><button class="btn ${picked ? "" : "primary"}" data-pick="${esc(f.option)}">${picked ? "Picked" : "Pick this"}</button>`}
         </span></div>
-      <div class="paper"><iframe src="${R(f.page)}?thumb=1" loading="lazy" scrolling="no"></iframe><div class="shield"></div></div>
+      <div class="paper"><iframe src="${R(f.page)}?thumb=1" ${f.grouped ? "" : 'loading="lazy"'} scrolling="no" ${f.phone ? `style="width:${PHONE.w}px;height:${PHONE.h}px" data-phone="1"` : ""}></iframe><div class="shield"></div></div>
     </div>`;
   }
   const hasCover = () => !!(run.cover && (run.cover.state === "ready" || run.cover.ready));
+  // ---- grouped layout: <run>/canvas.json (served as run.canvas) lists option names per group, desktop and mobile
+  const PHONE = { w: 402, h: 874 };                       // iPhone 17, CSS px
+  const grouped = () => !!(run && run.canvas && Array.isArray(run.canvas.groups) && run.canvas.groups.length);
+  const nice = n => n === "main" ? "Current" : n.replace(/[-_]+/g, " ");
+  // [{key, title, subtitle, desktop: [option], mobile: [option]}], with the options no group lists in a trailing "Other"
+  function layout() {
+    const have = new Set(run.options.map(o => o.name)), seen = new Set(), out = [];
+    run.canvas.groups.forEach((g, i) => {
+      const pick = l => (l || []).filter(n => have.has(n) && !seen.has(n) && seen.add(n));
+      const d = pick(g.desktop), m = pick(g.mobile);
+      if (d.length || m.length) out.push({ key: "g" + i, title: g.title || "", subtitle: g.subtitle || "", desktop: d, mobile: m });
+    });
+    const rest = run.options.map(o => o.name).filter(n => !seen.has(n));
+    if (rest.length) out.push({ key: "gother", title: "Other", subtitle: "", desktop: rest, mobile: [] });
+    return out;
+  }
   function frames() {
     const fs = hasCover() ? [{ key: "cover", cover: true, option: "", page: "cover/index.html", title: "Title card", v: run.cover.time || "" }] : [];
-    fs.push(...run.options.map(o => ({ key: "o:" + o.name, option: o.name, page: o.page, title: run.options.length > 1 ? `Option ${label(o.name)}` : "Current" })));
+    if (grouped()) {
+      const page = new Map(run.options.map(o => [o.name, o.page]));
+      for (const g of layout()) for (const col of ["desktop", "mobile"]) for (const n of g[col])
+        fs.push({ key: "o:" + n, option: n, page: page.get(n), title: nice(n), grouped: true, slot: g.key + ":" + col, phone: col === "mobile" });
+    } else
+      fs.push(...run.options.map(o => ({ key: "o:" + o.name, option: o.name, page: o.page, title: run.options.length > 1 ? `Option ${label(o.name)}` : "Current" })));
     for (const v of run.versions) if (shownVersions.has(v.id))
       for (const o of v.options) fs.push({ key: `v:${v.id}:${o}`, option: o, version: v.id, page: `versions/${v.id}/${o}/page/index.html`, title: `${v.label} · ${o}` });
     return fs;
+  }
+  // Group blocks are created once and kept (they hold the loaded iframes); only their header text is refreshed.
+  function groupEl(g) {
+    let el = world.querySelector(`:scope > .group[data-gkey="${g.key}"]`);
+    if (!el) {
+      el = document.createElement("section"); el.className = "group"; el.dataset.gkey = g.key;
+      el.innerHTML = `<div class="ghead"><h2></h2><p></p></div><div class="gcols"><div class="gcol desktop" data-slot="${g.key}:desktop"></div><div class="gcol mobile" data-slot="${g.key}:mobile"></div></div>`;
+    }
+    const h = el.querySelector("h2"), p = el.querySelector("p");
+    if (h.textContent !== g.title) h.textContent = g.title;
+    if (p.textContent !== g.subtitle) p.textContent = g.subtitle;
+    p.hidden = !g.subtitle; el.querySelector(".gcol.mobile").hidden = !g.mobile.length;
+    return el;
+  }
+  function placeIn(container, nodes) {
+    let prev = null;
+    for (const n of nodes) {
+      const at = prev ? prev.nextSibling : container.firstChild;
+      if (n !== at) container.insertBefore(n, at);           // only when the order really changed
+      prev = n;
+    }
   }
   function renderFrames() {
     const keep = new Map([...world.querySelectorAll(".frame")].map(el => [el.dataset.key, el]));
@@ -87,23 +134,42 @@
     // frames are inserted at their place, and frames that are no longer wanted are removed.
     const wantKeys = new Set(want.map(f => f.key));
     for (const [k, el] of keep) if (!wantKeys.has(k)) el.remove();
-    let prev = null;
+    const slots = new Map(), top = [], gs = grouped() ? layout() : [];
+    const gels = gs.map(groupEl);
     for (const f of want) {
       const old = keep.get(f.key);
       const tmp = document.createElement("div"); tmp.innerHTML = frameHTML(f); const el = tmp.firstElementChild;
       let node;
       if (old && old.dataset.v === el.dataset.v) { // keep the loaded iframe, refresh the header only
-        old.className = el.className; old.querySelector(".fhead").replaceWith(el.querySelector(".fhead")); node = old;
+        old.className = el.className + (old.dataset.device === "phone" ? " phone" : ""); old.querySelector(".fhead").replaceWith(el.querySelector(".fhead")); node = old;
       } else { if (old) old.replaceWith(el); node = el; }          // new, or a new title card: load it afresh
-      const at = prev ? prev.nextSibling : world.firstChild;
-      if (node !== at) world.insertBefore(node, at);               // only when the order really changed
-      prev = node;
+      if (f.slot) { if (!slots.has(f.slot)) slots.set(f.slot, []); slots.get(f.slot).push(node); }
+      else top.push({ cover: f.cover, node });
     }
+    // top level: the title card, then the group blocks, then shown versions (flat mode: just the frames, as before)
+    placeIn(world, [...top.filter(t => t.cover), ...gels, ...top.filter(t => !t.cover)].map(t => t.node || t));
+    gels.forEach((el, i) => ["desktop", "mobile"].forEach(c => placeIn(el.querySelector(".gcol." + c), slots.get(gs[i].key + ":" + c) || [])));
+    world.querySelectorAll(":scope > .group").forEach(el => { if (!gels.includes(el)) el.remove(); });
+    world.classList.toggle("grouped", gs.length > 0);
     world.querySelectorAll("iframe").forEach(ifr => {
-      if (ifr.dataset.sized) return;
+      if (ifr.dataset.sized || ifr.dataset.hooked) return;
+      ifr.dataset.hooked = 1;
       ifr.addEventListener("load", () => {
-        try { const d = ifr.contentDocument; const vw = /width=(\d+)/.exec((d.querySelector('meta[name="viewport"]') || {}).content || ""); if (vw && +vw[1] > 400) ifr.style.width = vw[1] + "px"; ifr.style.height = Math.max(d.documentElement.scrollHeight, 600) + "px"; ifr.dataset.sized = 1; } catch (e) { ifr.style.height = "2400px"; }
-        if (!fitted) { fitted = true; setTimeout(fit, 50); }
+        const fr = ifr.closest(".frame");
+        try {
+          const d = ifr.contentDocument, meta = n => (d.querySelector(`meta[name="${n}"]`) || {}).content || "";
+          const vw = /width=(\d+)/.exec(meta("viewport"));
+          if (fr && (fr.dataset.device === "phone" || /iphone-17/i.test(meta("flynn-device")))) {   // a phone: the fixed screen, never the page's height
+            const listed = fr.dataset.device === "phone";   // listed in a group's mobile list: exactly 402 wide, as drawn
+            fr.dataset.device = "phone"; fr.classList.add("phone");
+            ifr.style.width = (!listed && vw ? +vw[1] : PHONE.w) + "px"; ifr.style.height = PHONE.h + "px";
+          } else {
+            if (vw && +vw[1] > 400) ifr.style.width = vw[1] + "px"; ifr.style.height = Math.max(d.documentElement.scrollHeight, 600) + "px";
+          }
+          ifr.dataset.sized = 1;
+        } catch (e) { ifr.style.height = "2400px"; }
+        if (grouped()) { if (!userMoved) setTimeout(() => { if (!userMoved) fit(); }, 80); }   // heights settle as frames load: keep the whole world in view until the user moves
+        else if (!fitted) { fitted = true; setTimeout(fit, 50); }
       });
     });
     world.querySelectorAll("[data-cover-regen]").forEach(b => b.onclick = () => generateCover());
@@ -161,7 +227,7 @@
     const next = ifr.cloneNode(false); delete next.dataset.sized; delete next.dataset.swapping;
     next.removeAttribute("loading"); next.classList.add("incoming");
     next.addEventListener("load", () => {
-      try { const d = next.contentDocument; next.style.width = ifr.style.width; next.style.height = Math.max(d.documentElement.scrollHeight, d.body ? d.body.scrollHeight : 0) + "px"; } catch (e) { next.style.height = ifr.style.height; }
+      try { const d = next.contentDocument; next.style.width = ifr.style.width; next.style.height = paper.parentElement.dataset.device === "phone" ? ifr.style.height : Math.max(d.documentElement.scrollHeight, d.body ? d.body.scrollHeight : 0) + "px"; } catch (e) { next.style.height = ifr.style.height; }
       next.dataset.sized = "1"; next.classList.remove("incoming"); ifr.remove();
     }, { once: true });
     paper.insertBefore(next, ifr);
@@ -195,9 +261,9 @@
 
   // ---- what the user is looking at: the frame nearest the middle of the stage
   function frameInView() {
-    const r = stage.getBoundingClientRect(), cx = r.left + r.width / 2;
+    const r = stage.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, g = grouped();
     let best = null, bd = Infinity;
-    world.querySelectorAll(".frame").forEach(f => { const b = f.getBoundingClientRect(); const d = Math.abs((b.left + b.right) / 2 - cx); if (d < bd) { bd = d; best = f; } });
+    world.querySelectorAll(".frame").forEach(f => { const b = f.getBoundingClientRect(); const dx = Math.abs((b.left + b.right) / 2 - cx), d = g ? Math.hypot(dx, (b.top + b.bottom) / 2 - cy) : dx; if (d < bd) { bd = d; best = f; } });
     return best;
   }
   function getView() {

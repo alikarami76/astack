@@ -30,6 +30,7 @@ The reason is practical. Canva's Free plan can't load custom brand fonts, the AP
 | `charts.py` | Inline-SVG charts in the theme, 11 types (see `components.md`, "Charts"), and `fa()` for Persian digits. `charts.py demo <out.html>` shows every type. |
 | `chartspec.py validate\|choose\|render <spec.json> [--out <dir>]` | The chart handoff: turns a JSON chart spec into `chart.png` (2x), `chart.svg` and `figure.html`. `auto` picks the chart type; validation rejects titles that only name the metric, missing or mixed units, more than 7 highlights, and negative bars. Spec format and the clu flow: `docs/clu-handoff.md`. |
 | `templates/deck.html`, `themes/editorial/deck.css` | 16:9 deck: title, divider, statement, screenshot, compare, chart, numbers and next-steps slides. |
+| `templates/ux-review.md` | Markdown template for design and UX reviews: verdict, scope, job, flow map, hypotheses, method (simulated vs real), findings table, recommendations and real-test plan. |
 | `render.py <page> --slides --pdf <name>.pdf` | Deck mode: `<run>/shots/slides/NN.png` at 2560x1440, one exact image per `.slide`, and a PDF with one 1280x720 page per slide. It also runs the `slideOverflow` check. |
 | `templates/newsletter.html`, `themes/editorial/newsletter.css` | 640px newsletter: header, lead story, story cards, numbers strip, footer. |
 | `render.py <page> --pad 0` | Section PNGs without the 24px padding. Required for newsletters, whose blocks are stacked edge to edge in the email. |

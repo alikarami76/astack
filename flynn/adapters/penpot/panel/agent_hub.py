@@ -42,7 +42,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 FLYNN = HERE.parents[2]
 RUNS_DIR = FLYNN / "runs"
-RUN_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*[a-z0-9]$")
+RUN_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*[a-z0-9]\Z", re.ASCII)
 ONLINE = 45.0          # an agent that called in within this many seconds is connected
 SILENT = 150.0         # a turn whose agent has been silent this long has failed
 AWAY = 1800.0          # a turn keeps waiting this long for an agent that dropped off (it saves what it can't send)
@@ -52,6 +52,9 @@ UPLOAD_MAX = 300 * 1024 * 1024
 RUNS_FOR = None        # a server where each person has their own runs folder sets this: email -> Path (Studio, team.py)
 APPS_FOR = None        # and where their App builder snapshots are kept: email -> Path (Studio, team.py)
 APP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
+# Extensions of the chat server (panel_server.py FLYNN_EXTENSIONS) can take agent run uploads into their own folder:
+# name -> fn(email) -> the folder runs are unpacked into. fn raises PermissionError to refuse that person.
+UPLOAD_TARGETS: dict = {}
 
 
 def runs_dir_for(email: str) -> Path:
@@ -911,10 +914,20 @@ def handle(h, method: str, path: str, q: dict, me: dict | None):
     if method == "POST" and path == "/agent/run-upload":
         try:
             b = body()
+            dest = None
+            target = str(b.get("target") or "")
+            if target:
+                fn = UPLOAD_TARGETS.get(target)
+                if fn is None:
+                    return h._json({"error": "no such upload target"}, 404)
+                try:
+                    dest = Path(fn(email))
+                except PermissionError as e:
+                    return h._json({"error": str(e)[:200] or "not allowed"}, 403)
             data = assemble(email, b)
             if data is None:
                 return h._json({"ok": True, "partial": True})
-            n = receive_run(str(b.get("run") or ""), data, runs_dir_for(email))
+            n = receive_run(str(b.get("run") or ""), data, dest or runs_dir_for(email))
         except (ValueError, tarfile.TarError) as e:
             return h._json({"error": str(e)[:200]}, 400)
         return h._json({"ok": True, "files": n})

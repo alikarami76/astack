@@ -31,4 +31,4 @@ def test_real_config_is_valid():
     monkeypatch_free = qpaths.load_repos(qpaths.REPO / "config" / "repos.example.json")
     assert {"api-app", "web-app", "admin", "pricing", "framework", "shared-lib", "core-app", "ledger"} <= set(monkeypatch_free)
     for r in monkeypatch_free.values():
-        assert r["lang"] in {"php", "ts", "java"}
+        assert r["lang"] in {"php", "ts", "java", "python"}

@@ -29,6 +29,23 @@ python3 "$FLYNN/adapters/studio/studio.py" serve          # http://127.0.0.1:877
 
 Exports land in `<run>/exports/` and are listed in the panel with links.
 
+## Grouped canvas (canvas.json)
+
+By default the run canvas is one row: every option, then any shown versions. A run folder can opt into groups by adding `<run>/canvas.json`:
+
+```json
+{"groups": [
+  {"title": "Today in production", "subtitle": "current product, captured",
+   "desktop": ["p-desktop-1", "p-desktop-2"], "mobile": ["p-mobile-1"]}
+]}
+```
+
+Names are folder names under `options/`. Each group is a block with a large header; its desktop frames stack vertically, with the mobile frames in a second column beside them. Groups sit side by side. Options no group lists go in a trailing "Other" group, and shown versions still follow as frames. Frame titles are the option name without dashes (no "Option X").
+
+A mobile frame is a phone, not a page: exactly 402 x 874 CSS px (iPhone 17) with rounded corners and a thin bezel, never sized to the page height. A frame is a phone when its option is in a group's `mobile` list, or when the page has `<meta name="flynn-device" content="iphone-17">` (width then comes from the viewport meta). The page draws its own status bar and home indicator.
+
+Fit shows the whole grouped world (both width and height) and keeps refitting while frames load, until you pan or zoom. Without `canvas.json` nothing changes. A malformed file is logged to the server's stderr and the flat layout is used. `/api/run/<run>` returns the parsed file as `canvas` (or `null`); it is read from the same per-person run folder as the rest, so team-server access is unchanged.
+
 ## Figma and Canva exports (flynn's side)
 
 Studio can't talk to Figma or Canva itself; flynn has those connectors. A click in Studio queues a request:

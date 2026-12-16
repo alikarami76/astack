@@ -36,6 +36,10 @@ SOURCE_KINDS = ("mysql", "metabase", "clickhouse", "ods", "file", "growthbook", 
 TEMPLATE_MARK = "<fill in"
 STEPS_TEMPLATE = {
     "question": "", "decision": "<fill in: what the answer is for>",
+    "summary": "<fill in: a thorough plain-language description of the analysis: what was measured, on which population and window, and how>",
+    "findings": ["<fill in: what the result tells, with numbers and units, and what it means for the decision>"],
+    "params": [{"name": "WINDOW_START", "value": "<fill in>", "literal": "<fill in: the exact text in the SQL it replaces>",
+                "meaning": "<fill in: what changing it does>"}],
     "definitions": [{"term": "<fill in>", "meaning": "<fill in: numerator, denominator, population, window>"}],
     "steps": [{"step": "contract", "what": "<fill in>", "why": "<fill in>"}],
     "data": [{"source": "mysql:warehouse", "table": "<fill in>", "grain": "", "window": "", "filters": "", "rows": None}],
@@ -78,7 +82,7 @@ def _var(name: str) -> str:
 
 def problems(steps: dict, d: Path) -> list[str]:
     out = []
-    for k in ("question", "steps", "data", "queries", "aggregations", "headline"):
+    for k in ("question", "summary", "findings", "steps", "data", "queries", "aggregations", "headline"):
         if not steps.get(k):
             out.append(f"analysis_steps.json: {k} is empty")
     if TEMPLATE_MARK in json.dumps(steps):
@@ -96,6 +100,9 @@ def problems(steps: dict, d: Path) -> list[str]:
                 out.append(f"query {q.get('name')}: {f} does not exist")
         if not q.get("explain"):
             out.append(f"query {q.get('name')}: explain is empty (the notebook's text cell for it)")
+        for f in _sql_files(q):
+            if (d / f).exists() and not re.search(r"--|/\*", (d / f).read_text()):
+                out.append(f"query {q.get('name')}: {f} has no comments; annotate each CTE, join and filter with -- comments")
     listed = {f for q in steps.get("queries", []) for f in _sql_files(q)}
     for f in sorted((d / "queries").glob("*.sql")) if (d / "queries").exists() else []:
         rel = str(f.relative_to(d))
@@ -104,6 +111,13 @@ def problems(steps: dict, d: Path) -> list[str]:
     for a in steps.get("aggregations", []):
         if not _code(a, d):
             out.append(f"aggregation {a.get('name')}: code is empty")
+        elif not any(ln.strip().startswith("#") for ln in _code(a, d).splitlines()):
+            out.append(f"aggregation {a.get('name')}: code has no # comments explaining what each part does")
+    for pr in steps.get("params", []):
+        if not (pr.get("name") and pr.get("literal") and "value" in pr):
+            out.append(f"param {pr.get('name')!r}: needs name, value and literal")
+        elif not re.fullmatch(r"[A-Z][A-Z0-9_]*", pr["name"]):
+            out.append(f"param {pr['name']!r}: name must be UPPER_SNAKE_CASE")
     for h in steps.get("headline", []):
         if not isinstance(h.get("value"), (int, float)) or isinstance(h.get("value"), bool):
             out.append(f"headline {h.get('name')!r}: value must be a plain number")
@@ -315,6 +329,10 @@ def notebook(run) -> Path:
         "**To run it:** use a Python kernel with pandas. The queries go through the read-only data "
         "tools listed in your clu sources file, with their usual credentials. To reuse the saved query results instead "
         "of querying again, set the environment variable `REPRO_CACHE` to the run folder before starting.")]
+    if st.get("summary"):
+        cells.append(_md("## What this analysis is\n\n" + st["summary"].strip()))
+    if st.get("findings"):
+        cells.append(_md("## What it tells us\n\n" + "\n".join(f"- {x}" for x in st["findings"])))
     lines = ["## The answer being reproduced", ""] + _md_table(heads, ["name", "value", "unit"], ["Number", "Reported value", "Unit"])
     if st.get("definitions"):
         lines += ["", "### Definitions", ""] + [f"- **{x.get('term')}**: {x.get('meaning')}" for x in st["definitions"]]
@@ -329,6 +347,13 @@ def notebook(run) -> Path:
                      "returns a table (a pandas DataFrame); `cstat` runs clu's tested statistics toolkit for causal "
                      "estimates. Nothing here writes to any database."))
     cells.append(_py(_SETUP.format(tool_py=sys.executable, venv_py=VENV_PY, cstat=REPO / "scripts/causal/cstat.py")))
+    params = st.get("params", [])
+    if params:
+        cells.append(_md("## Parameters you can change\n\nEdit the values below and re-run the notebook from the top. "
+                         "Each query swaps the original text in its SQL for the value you set here, so the queries "
+                         "stay readable as plain SQL. With the original values the notebook reproduces the reported numbers."))
+        cells.append(_py("\n".join(f"{pr['name']} = {pr['value']!r}  # {pr.get('meaning', '')}"
+                                    + f"\n# (replaces {pr['literal']!r} in the SQL)" for pr in params)))
     for q in st.get("queries", []):
         var, files, src = _var(q["name"]), _sql_files(q), q.get("source", "")
         note = [f"## Query `{q['name']}`: {q.get('purpose', '')}", "", q.get("explain", ""), "", f"Source: `{src}`."]
@@ -348,12 +373,18 @@ def notebook(run) -> Path:
         outs = q.get("output") or []
         outs = [outs] if isinstance(outs, str) else list(outs)
         extra = "".join(f", {k}={q[k]!r}" for k in ("max_limit", "database") if q.get(k))
+        def _subst(expr, sql):
+            return expr + "".join(f".replace({pr['literal']!r}, str({pr['name']}))" for pr in params if pr["literal"] in sql)
         if len(sqls) == 1:
-            cells.append(_py(f"SQL_{var.upper()} = {_sql_literal(sqls[0])}\n"
+            cells.append(_py(f"# The SQL below is the exact query from the run; its -- comments explain each part.\n"
+                             f"SQL_{var.upper()} = {_sql_literal(sqls[0])}\n"
+                             + (f"SQL_{var.upper()} = {_subst('SQL_' + var.upper(), sqls[0])}  # apply the parameters above\n"
+                                if _subst('', sqls[0]) else "")
+                             + f"# Run it (or load the saved result when REPRO_CACHE is set) into the table `{var}`.\n"
                              f'{var} = run_sql("{src}", SQL_{var.upper()}, cache_file={(outs or [None])[0]!r}{extra})\n'
                              f"print(len({var}), 'rows')\n{var}.head(20)"))
         else:
-            body = "\n".join(f"SQL_{var.upper()}_{i + 1} = {_sql_literal(s)}" for i, s in enumerate(sqls))
+            body = "\n".join(f"SQL_{var.upper()}_{i + 1} = {_subst(_sql_literal(s), s)}" for i, s in enumerate(sqls))
             pairs = ", ".join(f"(SQL_{var.upper()}_{i + 1}, {(outs[i] if i < len(outs) else None)!r})"
                               for i in range(len(sqls)))
             cells.append(_py(f"{body}\n{var} = pd.concat([run_sql(\"{src}\", s, cache_file=c{extra}) for s, c in [{pairs}]], "
@@ -466,7 +497,7 @@ def check(run, cached: bool = False, timeout: int = 1800) -> dict:
     d = run_record.resolve(run)
     st = _steps(d)
     probs = [p for p in problems(st, d) if any(k in p for k in ("template", "is empty", "needs", "does not exist",
-                                                                   "plain number", "source must"))]
+                                                                   "plain number", "source must", "comments"))]
     probs += claims_mismatch(st, d)
     if probs:
         raise ValueError("analysis_steps.json is incomplete: " + "; ".join(probs))

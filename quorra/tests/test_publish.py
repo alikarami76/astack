@@ -531,3 +531,99 @@ def test_old_dict_publish_value_is_kept_as_first_list_entry(pub):
     publish.push(d, plan["fingerprint"], gitlab=FakeGitLab(), jira_runner=FakeJira())
     rec = json.loads((d / "run.json").read_text())["publish"]
     assert [r["fingerprint"] for r in rec] == ["old", plan["fingerprint"]]
+
+
+class DescribeGL:
+    """Fake GitLab for publish.describe: one MR with a description, and a record of the PUTs."""
+
+    def __init__(self, description="Ranking check runs at 20:00.\n\nChecks table.\n", state="opened"):
+        self.mr = {"iid": 77, "state": state, "description": description}
+        self.puts = []
+
+    def get_json(self, endpoint, params=None):
+        assert endpoint.endswith("/merge_requests/77"), endpoint
+        return dict(self.mr)
+
+    def put_json(self, endpoint, body):
+        self.puts.append((endpoint, body))
+        self.mr["description"] = body["description"]
+        return dict(self.mr)
+
+
+def _desc_file(tmp_path, text="Ranking check runs at 21:00.\n\nChecks table.\n"):
+    f = tmp_path / "description.md"
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_describe_plan_shows_diff_and_hashes(pub, tmp_path):
+    ref = _shipped(pub)
+    gl = DescribeGL()
+    p = publish.describe_plan(ref, _desc_file(tmp_path), gitlab=gl)
+    assert "-Ranking check runs at 20:00." in p["diff"] and "+Ranking check runs at 21:00." in p["diff"]
+    assert len(p["fingerprint"]) == 12 and p["current_sha"] != p["new_sha"] and gl.puts == []
+
+
+def test_describe_approve_puts_description_once(pub, tmp_path):
+    ref, f, gl = _shipped(pub), _desc_file(tmp_path), DescribeGL()
+    fp = publish.describe_plan(ref, f, gitlab=gl)["fingerprint"]
+    out = publish.describe(ref, f, fp, gitlab=gl)
+    assert gl.puts == [("/projects/team%2Fweb-app/merge_requests/77",
+                        {"description": f.read_text().rstrip()})] and out["described"] is True
+
+
+def test_describe_stale_fingerprint_refused(pub, tmp_path):
+    ref, f, gl = _shipped(pub), _desc_file(tmp_path), DescribeGL()
+    fp = publish.describe_plan(ref, f, gitlab=gl)["fingerprint"]
+    with pytest.raises(publish.PublishError, match="fingerprint"):
+        publish.describe(ref, f, "000000000000", gitlab=gl)
+    gl.mr["description"] = "Someone else edited this.\n"                         # edited on GitLab after the plan
+    with pytest.raises(publish.PublishError, match="fingerprint"):
+        publish.describe(ref, f, fp, gitlab=gl)
+    f.write_text("Another text.\n")                                              # the file changed after the plan
+    gl.mr["description"] = "Ranking check runs at 20:00.\n\nChecks table.\n"
+    with pytest.raises(publish.PublishError, match="fingerprint"):
+        publish.describe(ref, f, fp, gitlab=gl)
+    assert gl.puts == []
+
+
+def test_describe_refusals(pub, tmp_path):
+    with pytest.raises(KeyError, match="not a quorra MR"):
+        publish.describe_plan("demo-service!536", _desc_file(tmp_path), gitlab=DescribeGL())
+    ref = _shipped(pub)
+    with pytest.raises(publish.PublishError, match="attribution"):
+        publish.describe_plan(ref, _desc_file(tmp_path, "ok\nBuilt with [SomeTool](https://tool.example.com)\n"), gitlab=DescribeGL())
+    with pytest.raises(publish.PublishError, match="possible secret"):
+        publish.describe_plan(ref, _desc_file(tmp_path, "API_TOKEN=abcdefghijklmnopqrstuvwx\n"), gitlab=DescribeGL())
+    with pytest.raises(publish.PublishError, match="empty"):
+        publish.describe_plan(ref, _desc_file(tmp_path, "  \n"), gitlab=DescribeGL())
+    with pytest.raises(publish.PublishError, match="already this text"):
+        publish.describe_plan(ref, _desc_file(tmp_path, "same\n"), gitlab=DescribeGL(description="same\n"))
+    with pytest.raises(publish.PublishError, match="already this text"):           # GitLab strips the trailing newline
+        publish.describe_plan(ref, _desc_file(tmp_path, "same\r\n\n"), gitlab=DescribeGL(description="same"))
+    with pytest.raises(publish.PublishError, match="not open on GitLab"):
+        publish.describe_plan(ref, _desc_file(tmp_path), gitlab=DescribeGL(state="merged"))
+    mr_registry.update(ref, state="merged")
+    with pytest.raises(publish.PublishError, match="not open"):
+        publish.describe_plan(ref, _desc_file(tmp_path), gitlab=DescribeGL())
+
+
+def test_describe_cli(pub, tmp_path, monkeypatch, capsys):
+    ref, f = _shipped(pub), _desc_file(tmp_path)
+    monkeypatch.setattr(publish, "GitLab", DescribeGL)
+    assert publish.main(["describe", ref, "--file", str(f), "--plan"]) == 0
+    assert json.loads(capsys.readouterr().out)["ref"] == ref
+    assert publish.main(["describe", ref, "--file", str(f), "--approve", "000000000000"]) == 2
+    assert publish.main(["describe", "demo-service!536", "--file", str(f), "--plan"]) == 2
+
+
+def test_gitlab_client_put_json_is_a_write_call():
+    import gitlab_client
+    calls = []
+
+    class G(gitlab_client.GitLab):
+        def _open(self, method, endpoint, params, body, write):
+            calls.append((method, endpoint, body, write))
+            return b'{"ok": 1}'
+    assert G().put_json("/x", {"description": "d"}) == {"ok": 1}
+    assert calls == [("PUT", "/x", {"description": "d"}, True)]

@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qpaths  # noqa: E402
 from qindex.redact import scrub  # noqa: E402
 
-WRITABLE = ("api-app", "pricing", "shared-lib", "admin", "web-app", "notifier")
+WRITABLE = (tuple(n.strip() for n in os.environ["QUORRA_WRITABLE"].split(",") if n.strip()) if os.environ.get("QUORRA_WRITABLE")
+            else ("api-app", "pricing", "shared-lib", "admin", "web-app", "notifier", "shared-lib-shared"))
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,60}$")
 GITLAB = os.environ.get("QUORRA_GITLAB_URL", "https://gitlab.example.com").rstrip("/")
 _GITLAB_HOST = GITLAB.split("://", 1)[-1]
@@ -148,7 +149,8 @@ def _ensure_clone(name: str) -> Path:
         if p.returncode != 0:
             raise WorkError(f"clone of {name} failed: {p.stderr.strip()[:300]}")
         _git(dest, "remote", "rename", "origin", "local")
-        _git(dest, "remote", "add", "origin", f"{GITLAB}/{cfg['gitlab']}.git")
+        if cfg.get("gitlab"):  # local-only projects have no GitLab remote
+            _git(dest, "remote", "add", "origin", f"{GITLAB}/{cfg['gitlab']}.git")
     _lock_push(dest)
     _git(dest, "fetch", "--quiet", "local", "+refs/remotes/origin/*:refs/remotes/local-origin/*",
          "+refs/heads/*:refs/remotes/local/*")

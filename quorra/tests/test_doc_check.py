@@ -91,7 +91,8 @@ def test_templates_parse_and_report_only_unfilled(env):
 def test_parse_meta_missing_and_shas(env):
     assert doc_check.parse_meta("# x\n") == {}
     m = doc_check.parse_meta("<!-- quorra-doc: doc_id=a type=trd run=r shas=api-app@abc1234,pricing@def5678 -->")
-    assert m == {"doc_id": "a", "type": "trd", "run": "r", "shas": {"api-app": "abc1234", "pricing": "def5678"}}
+    assert m == {"doc_id": "a", "type": "trd", "run": "r", "shas": {"api-app": "abc1234", "pricing": "def5678"}, "lang": ""}
+    assert doc_check.parse_meta("<!-- quorra-doc: doc_id=a type=trd run=r shas= lang=fa -->")["lang"] == "fa"
 
 
 def test_missing_meta_line_is_a_problem(env):

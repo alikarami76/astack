@@ -20,7 +20,7 @@ link() { # $1 source, $2 target
 }
 
 # Agents that bring their own installer: it links their agents and skills and builds their knowledge store.
-for p in flynn clu quorra rinzler; do
+for p in flynn clu quorra rinzler tron; do
   echo "== $p"
   bash "$ROOT/$p/install.sh" || echo "WARNING: $p/install.sh did not finish; see above"
 done
@@ -41,5 +41,5 @@ done
 echo
 echo "Optional Python packages: pip install requests selenium pillow fonttools claude-agent-sdk pyyaml"
 echo "pdfsmith has its own environment: cd pdfsmith && uv sync   (see pdfsmith/README.md)"
-echo "Done. Open a new terminal, then try: claude --agent flynn | clu | quorra | rinzler | ram"
+echo "Done. Open a new terminal, then try: claude --agent flynn | clu | quorra | rinzler | tron | ram"
 echo "Next for flynn desk: flynn/bin/flynn-desk-setup (one time), then flynn/bin/flynn-desk."
