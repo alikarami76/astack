@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The morning sweep. schedule.sh run | install | uninstall | status
 # run:      headless tron-sweeper with TRON_UNATTENDED=1. The guard hook then refuses every outside write.
-# install:  a LaunchAgent that runs it Saturday to Wednesday at 08:30 (macOS). It starts through /bin/zsh: macOS refuses
-#           /bin/bash access to ~/Documents in background jobs unless you grant it.
+# install:  a LaunchAgent that runs it Saturday to Wednesday at 08:30 (macOS). It starts through python3: macOS
+#           refuses shells access to ~/Documents in background jobs. If python3 is refused too, allow it in Privacy settings.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 THOME="${TRON_HOME:-$HOME/.tron}"
@@ -44,6 +44,7 @@ case "${1:-}" in
       exit 1
     fi ;;
   install)
+    py="$(command -v python3)"
     days=""; for d in 6 0 1 2 3; do
       days="$days<dict><key>Weekday</key><integer>$d</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>"
     done
@@ -52,7 +53,8 @@ case "${1:-}" in
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key><array><string>/bin/zsh</string><string>$HERE/schedule.sh</string><string>run</string></array>
+  <key>ProgramArguments</key><array><string>$py</string><string>-c</string><string>import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))</string><string>/bin/bash</string><string>$HERE/schedule.sh</string><string>run</string></array>
+  <key>StandardErrorPath</key><string>$THOME/logs/schedule.err</string>
   <key>StartCalendarInterval</key><array>$days</array>
 </dict></plist>
 P
